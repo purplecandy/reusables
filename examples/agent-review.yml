@@ -19,7 +19,8 @@ jobs:
   review:
     if: >-
       (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
-      (github.event.issue.pull_request && startsWith(github.event.comment.body, '/review') &&
+      (github.event.issue.pull_request &&
+       (github.event.comment.body == '/review' || startsWith(github.event.comment.body, '/review ')) &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     uses: purplecandy/reusables/.github/workflows/agent-review.yml@v1
     with:
