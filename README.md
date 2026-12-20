@@ -6,7 +6,7 @@ Shared workflows, actions, agent prompts and guides for the purplecandy and ampl
 
 | Item | What it does |
 |---|---|
-| `.github/workflows/agent-review.yml` | Reviews a pull request with an OpenCode Go model and posts one GitHub review. |
+| `.github/workflows/agent-review.yml` | Reviews a pull request with one or more OpenCode Go reviewers, then approves it when they all pass. |
 | `actions/agent-review/` | The script and reviewer prompts behind that workflow. |
 | `actions/agent-review/reviewers/` | Reviewer prompts: `code`, `blog`, `ux`. The `ux` prompt holds the generic UI and UX rules. |
 | `examples/agent-review.yml` | A caller workflow to copy into a repo. |
@@ -24,19 +24,30 @@ Shared workflows, actions, agent prompts and guides for the purplecandy and ampl
 
 **Setup.** Add an `OPENCODE_API_KEY` secret to the repo or org. Copy `examples/agent-review.yml` into `.github/workflows/`.
 
-**Triggers.** The example runs when a PR opens or leaves draft. Anyone with write access can also comment `/review`.
+**Triggers.** The example runs when a PR opens or leaves draft. Anyone with write access can also comment `/review` to run every reviewer again.
 
-**Reviewers.** Call the workflow once per reviewer. Use `include` to limit a reviewer to some paths, such as Markdown for `blog`. A reviewer with no matching files skips itself.
+**Reviewers.** List them in the `reviewers` input. Each one runs as its own job. Use `include` to limit a reviewer to some paths, such as Markdown for `blog`. A reviewer with no matching files skips itself and passes.
+
+**Approval.** Each reviewer sets a commit status, `agent-review/<name>`. It passes when it has no new `bug` or `risk` findings and each of its earlier threads is settled. Nits never block.
+
+- **Earlier threads.** On a rerun, the reviewer reads its own unresolved threads and any replies. A thread is settled when the code now fixes it or a reply gives a sound reason. The reviewer replies on a settled thread and resolves it. A thread you resolve yourself counts as settled.
+- **Verdict job.** After the reviewers finish, one job approves the PR as `github-actions[bot]` if every reviewer passed at the head commit. If one fails later, it dismisses that approval.
+- **Repo setting.** GitHub blocks Actions from approving by default. Turn on "Allow GitHub Actions to create and approve pull requests" in the repo's Actions settings, or the org's for an org repo. Until then the verdict job only logs a warning.
+- **Required reviews.** The bot's approval counts toward branch protection's required reviews. Set `approve: false` to keep the statuses without the approval, and mark the statuses as required checks instead.
+
+A review is posted only when there are new findings. A clean pass shows as the green status and the approval.
 
 **Repo rules.** Put `.github/reviewers/<name>.md` in a repo to add rules to a reviewer. A file with a new name makes a new reviewer. The repo's `AGENTS.md` is sent as context too.
 
 **Inputs.**
 
-- `reviewer`: prompt name. Default `code`.
-- `model`: OpenCode Go model id, such as `opencode-go/kimi-k3`. Empty uses the reviewer's default. `code` uses `glm-5.3-flash` and every other reviewer uses `deepseek-v4.1-flash`. Change the defaults in `DEFAULT_MODELS` in `review.mjs`.
-- `mode`: `diff` or `agent`. Empty uses the reviewer's default.
-- `effort`: reasoning effort. Default `low`. Without it some models think until they run out of tokens.
-- `include`: regex of paths to review.
+- `reviewers`: JSON list. Default `[{"name":"code"}]`. Each item takes:
+  - `name`: prompt name.
+  - `model`: OpenCode Go model id, such as `opencode-go/kimi-k3`. Empty uses the reviewer's default. `code` uses `glm-5.3-flash` and every other reviewer uses `deepseek-v4.1-flash`. Change the defaults in `DEFAULT_MODELS` in `review.mjs`.
+  - `mode`: `diff` or `agent`. Empty uses the reviewer's default.
+  - `effort`: reasoning effort. Default `low`. Without it some models think until they run out of tokens.
+  - `include`: regex of paths to review. In JSON, write a backslash as `\\`.
+- `approve`: default `true`.
 - `pr-number`: defaults to the PR of the event.
 
 Agent mode also takes `opencode-version` (default `1.19.6`) and `agent-timeout` in seconds (default `600`). These are on the action, not the workflow.

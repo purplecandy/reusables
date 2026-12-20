@@ -20,6 +20,14 @@
 //   INCLUDE             optional regex; only files whose path matches are reviewed
 //   MAX_DIFF_CHARS      diff budget sent to the model (default: 120000)
 //   DRY_RUN=1           print the review instead of posting it
+//
+// Each reviewer reports pass or fail as a commit status named agent-review/<name>.
+// It passes when it has no new bug or risk findings, and each of its earlier threads is
+// resolved, fixed, or answered with a sound reason. Nits never block.
+//
+// --verdict mode reads those statuses and approves the PR when every reviewer passed,
+// or dismisses its earlier approval when one did not. Env: GH_TOKEN, REPO, PR_NUMBER,
+// REVIEWERS (JSON list of reviewer names), DRY_RUN.
 
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
@@ -54,6 +62,8 @@ if (process.argv.includes("--print-mode")) {
   process.exit(0);
 }
 
+const verdictMode = process.argv.includes("--verdict");
+
 const env = (name, fallback) => {
   const value = process.env[name];
   if (value) return value;
@@ -63,7 +73,7 @@ const env = (name, fallback) => {
 
 const cfg = {
   ghToken: env("GH_TOKEN"),
-  apiKey: env("OPENCODE_API_KEY"),
+  apiKey: verdictMode ? "" : env("OPENCODE_API_KEY"),
   repo: env("REPO"),
   pr: Number(env("PR_NUMBER")),
   reviewer: reviewerName,
@@ -86,6 +96,10 @@ const SKIP = [
 ];
 
 const MARKER = (name) => `<!-- reusables-agent-review:${name} -->`;
+const VERDICT_MARKER = "<!-- reusables-agent-review-verdict -->";
+const STATUS_CONTEXT = (name) => `agent-review/${name}`;
+const stripMarkers = (text) => String(text ?? "").replace(/<!-- reusables-agent-review[^>]*-->/g, "").trim();
+const blocks = (severity) => severity !== "nit";
 
 async function gh(path, { accept = "application/vnd.github+json", method = "GET", body } = {}) {
   const res = await fetch(`https://api.github.com${path}`, {
@@ -102,6 +116,96 @@ async function gh(path, { accept = "application/vnd.github+json", method = "GET"
   if (res.status === 404 && method === "GET") return null;
   if (!res.ok) throw new Error(`GitHub ${method} ${path}: ${res.status} ${await res.text()}`);
   return accept.includes("diff") ? res.text() : res.json();
+}
+
+async function graphql(query, variables) {
+  const res = await fetch("https://api.github.com/graphql", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${cfg.ghToken}`, "User-Agent": USER_AGENT, "Content-Type": "application/json" },
+    body: JSON.stringify({ query, variables }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.errors) throw new Error(`GitHub GraphQL: ${res.status} ${JSON.stringify(data.errors ?? data)}`);
+  return data.data;
+}
+
+const warn = (message) => console.log(`::warning::${message.replace(/\n/g, " ")}`);
+
+async function setStatus(sha, state, description) {
+  const target = process.env.GITHUB_RUN_ID
+    ? `${process.env.GITHUB_SERVER_URL}/${cfg.repo}/actions/runs/${process.env.GITHUB_RUN_ID}`
+    : undefined;
+  const body = { state, context: STATUS_CONTEXT(cfg.reviewer), description: description.slice(0, 140), target_url: target };
+  if (cfg.dryRun) return console.log(`status ${body.context}: ${state} · ${body.description}`);
+  try {
+    await gh(`/repos/${cfg.repo}/statuses/${sha}`, { method: "POST", body });
+  } catch (err) {
+    warn(`Could not set the ${body.context} status, so the verdict job cannot approve. Give the job statuses: write. ${err.message}`);
+  }
+}
+
+const THREADS_QUERY = `query($owner: String!, $name: String!, $pr: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $pr) {
+      reviewThreads(first: 100) {
+        nodes {
+          id isResolved isOutdated path line originalLine
+          comments(first: 30) { nodes { databaseId author { login } body pullRequestReview { body } } }
+        }
+      }
+    }
+  }
+}`;
+
+// This reviewer's unresolved threads from earlier runs, with any replies.
+async function earlierThreads() {
+  const [owner, name] = cfg.repo.split("/");
+  const data = await graphql(THREADS_QUERY, { owner, name, pr: cfg.pr });
+  const marker = MARKER(cfg.reviewer);
+  const threads = data.repository.pullRequest.reviewThreads.nodes.filter((t) => {
+    const first = t.comments.nodes[0];
+    return !t.isResolved && first && (first.body.includes(marker) || first.pullRequestReview?.body?.includes(marker));
+  });
+  return threads.map((t, i) => {
+    const [first, ...rest] = t.comments.nodes;
+    return {
+      id: `E${i + 1}`,
+      threadId: t.id,
+      commentId: first.databaseId,
+      path: t.path,
+      line: t.line ?? t.originalLine,
+      outdated: t.isOutdated,
+      severity: first.body.match(/^\*\*(bug|risk|nit):\*\*/)?.[1] ?? "risk",
+      body: stripMarkers(first.body),
+      replies: rest.map((c) => ({ author: c.author?.login ?? "ghost", body: stripMarkers(c.body).slice(0, 2000) })),
+    };
+  });
+}
+
+function earlierText(earlier) {
+  if (!earlier.length) return "";
+  return [
+    "## Earlier findings\n\nYour previous review of this pull request left these open. Decide on each one.",
+    ...earlier.map((e) => [
+      `${e.id} · ${e.path}:${e.line}${e.outdated ? " (this code has changed since)" : ""}`,
+      `Finding: ${e.body}`,
+      ...e.replies.map((r) => `Reply from ${r.author}: ${r.body}`),
+    ].join("\n")),
+  ].join("\n\n");
+}
+
+// Replies on a settled thread and resolves it. Failures only warn.
+async function settleThread(thread, reason) {
+  if (cfg.dryRun) return console.log(`settle ${thread.id} ${thread.path}:${thread.line}: ${reason}`);
+  try {
+    await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}/comments/${thread.commentId}/replies`, {
+      method: "POST",
+      body: { body: `Settled: ${reason || "fixed or answered."}\n\n${MARKER(cfg.reviewer)}` },
+    });
+    await graphql(`mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id } } }`, { id: thread.threadId });
+  } catch (err) {
+    warn(`Could not resolve thread ${thread.path}:${thread.line}: ${err.message}`);
+  }
 }
 
 // Reads a file from the PR head, or null if it is not there.
@@ -284,25 +388,38 @@ function parseReview(text) {
   return {
     summary: String(parsed.summary ?? "").trim(),
     comments: Array.isArray(parsed.comments) ? parsed.comments : [],
+    earlier: Array.isArray(parsed.earlier) ? parsed.earlier : [],
   };
 }
 
+let headSha = "";
+
 async function main() {
   const pr = await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}`);
-  const headSha = pr.head.sha;
+  headSha = pr.head.sha;
   const diff = await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}`, { accept: "application/vnd.github.diff" });
   const { sent, cut } = pickFiles(parseDiff(diff));
 
   if (sent.length === 0) {
     console.log(`No files for reviewer "${cfg.reviewer}". Skipping.`);
+    await setStatus(headSha, "success", "No matching files changed.");
     return;
   }
+  await setStatus(headSha, "pending", "Reviewing…");
+
+  const earlier = await earlierThreads();
+  const earlierBlock = earlierText(earlier);
+  if (earlier.length) console.log(`${earlier.length} earlier thread(s) still open.`);
 
   const system = await loadPrompt(headSha);
+  const intro = [
+    pr.body ? `Description:\n${pr.body.slice(0, 4000)}` : "No description.",
+    cut.length ? `Left out of the diff for size: ${cut.join(", ")}` : "",
+    earlierBlock,
+  ];
   const user = [
     `Pull request #${cfg.pr} in ${cfg.repo}: ${pr.title}`,
-    pr.body ? `Description:\n${pr.body.slice(0, 4000)}` : "No description.",
-    cut.length ? `Left out for size: ${cut.join(", ")}` : "",
+    ...intro,
     "Diff:",
     sent.map((f) => f.text).join(""),
   ].filter(Boolean).join("\n\n");
@@ -314,13 +431,18 @@ async function main() {
         diff: sent.map((f) => f.text).join(""),
         message: [
           `Review pull request #${cfg.pr} in ${cfg.repo}: ${pr.title}`,
-          pr.body ? `Description:\n${pr.body.slice(0, 4000)}` : "No description.",
-          cut.length ? `Left out of the diff for size: ${cut.join(", ")}` : "",
+          ...intro,
           "The diff is in .agent-review/pr.diff.",
         ].filter(Boolean).join("\n\n"),
       })
     : await askModel(system, user, session);
   const review = parseReview(text);
+
+  // Earlier threads: settled ones get a reply and are resolved. The rest stay open.
+  const decisions = new Map(review.earlier.map((e) => [String(e.id), e]));
+  const settled = earlier.filter((e) => decisions.get(e.id)?.status === "settled");
+  const stillOpen = earlier.filter((e) => !settled.includes(e));
+  for (const e of settled) await settleThread(e, String(decisions.get(e.id).reason ?? "").trim());
 
   // GitHub rejects the whole review if one comment points outside the diff.
   const byPath = new Map(sent.map((f) => [f.path, f.lines]));
@@ -329,30 +451,94 @@ async function main() {
   for (const c of review.comments) {
     const line = Number(c.line);
     const body = `${c.severity ? `**${c.severity}:** ` : ""}${String(c.body ?? "").trim()}`;
-    if (byPath.get(c.path)?.has(line)) inline.push({ path: c.path, line, side: "RIGHT", body });
+    if (byPath.get(c.path)?.has(line)) inline.push({ path: c.path, line, side: "RIGHT", body: `${body}\n\n${MARKER(cfg.reviewer)}` });
     else loose.push(`- \`${c.path}${line ? `:${line}` : ""}\` ${body}`);
   }
 
+  const blockingNew = review.comments.filter((c) => blocks(c.severity));
+  const blockingOld = stillOpen.filter((e) => blocks(e.severity));
+  const pass = blockingNew.length === 0 && blockingOld.length === 0;
   const seconds = Math.round((Date.now() - started) / 1000);
-  const body = [
-    MARKER(cfg.reviewer),
-    `**${cfg.reviewer} review** · ${cfg.mode} · ${cfg.model} (${cfg.effort}) · ${seconds}s${usage?.tools ? ` · ${usage.tools} tool calls` : ""}`,
-    review.summary || "No findings.",
-    loose.length ? `Notes outside the changed lines:\n${loose.join("\n")}` : "",
-    cut.length ? `Not reviewed (diff too large): ${cut.map((p) => `\`${p}\``).join(", ")}` : "",
-  ].filter(Boolean).join("\n\n");
+  const tally = [
+    blockingNew.length && `${blockingNew.length} new to fix`,
+    blockingOld.length && `${blockingOld.length} earlier still open`,
+    settled.length && `${settled.length} earlier settled`,
+    review.comments.length - blockingNew.length && `${review.comments.length - blockingNew.length} nits`,
+  ].filter(Boolean).join(", ");
+  const description = pass ? `Passed${tally ? `: ${tally}` : ""}.` : `Needs changes: ${tally}.`;
 
-  const payload = { commit_id: headSha, event: "COMMENT", body, comments: inline };
-
-  if (cfg.dryRun) {
-    console.log(JSON.stringify({ payload, usage }, null, 2));
-    return;
+  // Post a review only when there is something new to say. Settled threads got their own replies.
+  if (review.comments.length) {
+    const body = [
+      MARKER(cfg.reviewer),
+      `**${cfg.reviewer} review** · ${pass ? "passes" : "needs changes"} · ${cfg.mode} · ${cfg.model} (${cfg.effort}) · ${seconds}s${usage?.tools ? ` · ${usage.tools} tool calls` : ""}`,
+      review.summary || "No summary.",
+      loose.length ? `Notes outside the changed lines:\n${loose.join("\n")}` : "",
+      cut.length ? `Not reviewed (diff too large): ${cut.map((p) => `\`${p}\``).join(", ")}` : "",
+    ].filter(Boolean).join("\n\n");
+    const payload = { commit_id: headSha, event: "COMMENT", body, comments: inline };
+    if (cfg.dryRun) console.log(JSON.stringify({ payload, usage }, null, 2));
+    else await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}/reviews`, { method: "POST", body: payload });
+  } else {
+    console.log(`Summary: ${review.summary || "No findings."}`);
   }
-  await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}/reviews`, { method: "POST", body: payload });
-  console.log(`Posted ${cfg.reviewer} review: ${inline.length} inline, ${loose.length} loose, ${seconds}s.`);
+
+  await setStatus(headSha, pass ? "success" : "failure", description);
+  console.log(`${cfg.reviewer}: ${description} ${inline.length} inline, ${loose.length} loose, ${seconds}s.`);
 }
 
-main().catch((err) => {
+// Approves when every reviewer's status passed on the PR head. Otherwise dismisses its own approvals.
+async function verdict() {
+  const names = JSON.parse(env("REVIEWERS"));
+  if (!Array.isArray(names) || !names.length) throw new Error("REVIEWERS must be a JSON list of reviewer names");
+
+  const pr = await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}`);
+  const sha = pr.head.sha;
+  const combined = await gh(`/repos/${cfg.repo}/commits/${sha}/status?per_page=100`);
+  const byContext = new Map((combined?.statuses ?? []).map((s) => [s.context, s]));
+  const results = names.map((name) => ({ name, status: byContext.get(STATUS_CONTEXT(name)) }));
+  const pass = results.every((r) => r.status?.state === "success");
+  const lines = results.map((r) => `- **${r.name}**: ${r.status ? `${r.status.state} · ${r.status.description}` : "did not report"}`);
+  console.log(`Verdict at ${sha.slice(0, 7)}: ${pass ? "approve" : "not yet"}\n${lines.join("\n")}`);
+
+  const reviews = [];
+  for (let page = 1; ; page++) {
+    const batch = await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}/reviews?per_page=100&page=${page}`);
+    reviews.push(...(batch ?? []));
+    if (!batch || batch.length < 100) break;
+  }
+  const approvals = reviews.filter((r) => r.state === "APPROVED" && r.body?.includes(VERDICT_MARKER));
+
+  if (pass) {
+    if (approvals.some((r) => r.commit_id === sha)) return console.log("Already approved at this commit.");
+    const body = [VERDICT_MARKER, `**agent review** · every reviewer passed at ${sha.slice(0, 7)}.`, lines.join("\n")].join("\n\n");
+    if (cfg.dryRun) return console.log(JSON.stringify({ event: "APPROVE", body }, null, 2));
+    try {
+      await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}/reviews`, { method: "POST", body: { commit_id: sha, event: "APPROVE", body } });
+      console.log("Approved.");
+    } catch (err) {
+      if (!/422|403/.test(err.message)) throw err;
+      warn(`Every reviewer passed, but GitHub refused the approval. Turn on "Allow GitHub Actions to create and approve pull requests" in the repo or org Actions settings. ${err.message}`);
+    }
+    return;
+  }
+
+  for (const r of approvals) {
+    if (cfg.dryRun) { console.log(`dismiss approval ${r.id}`); continue; }
+    try {
+      await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}/reviews/${r.id}/dismissals`, {
+        method: "PUT",
+        body: { event: "DISMISS", message: "An agent reviewer no longer passes at the latest commit." },
+      });
+      console.log(`Dismissed approval ${r.id}.`);
+    } catch (err) {
+      warn(`Could not dismiss approval ${r.id}: ${err.message}`);
+    }
+  }
+}
+
+(verdictMode ? verdict() : main()).catch(async (err) => {
   console.error(err.message ?? err);
+  if (!verdictMode && headSha) await setStatus(headSha, "error", `Review failed: ${String(err.message ?? err).split("\n")[0]}`);
   process.exit(1);
 });

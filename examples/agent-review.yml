@@ -1,5 +1,6 @@
 # Copy to .github/workflows/agent-review.yml in a repo.
 # Needs the OPENCODE_API_KEY secret in that repo or its org.
+# To let the bot approve, turn on "Allow GitHub Actions to create and approve pull requests".
 name: agent-review
 
 on:
@@ -11,27 +12,23 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  statuses: write
 
 jobs:
   # Runs when a PR opens or leaves draft, or when someone with write access comments "/review".
-  code:
+  review:
     if: >-
       (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
       (github.event.issue.pull_request && startsWith(github.event.comment.body, '/review') &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     uses: purplecandy/reusables/.github/workflows/agent-review.yml@v1
     with:
-      reviewer: code
-    secrets:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-
-  # A specialist that only looks at blog files. It skips itself when none changed.
-  blog:
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
-    uses: purplecandy/reusables/.github/workflows/agent-review.yml@v1
-    with:
-      reviewer: blog
-      # model: opencode-go/kimi-k3   # optional, overrides the reviewer's default
-      include: '^(src/content|content)/.*\.mdx?$'
+      # blog only looks at content files and passes when none changed.
+      # Add "model": "opencode-go/kimi-k3" to an item to override its default model.
+      reviewers: >-
+        [
+          {"name": "code"},
+          {"name": "blog", "include": "^(src/content|content)/.*\\.mdx?$"}
+        ]
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}

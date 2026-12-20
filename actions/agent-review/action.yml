@@ -1,5 +1,5 @@
 name: agent-review
-description: Review a pull request with an OpenCode Go model and post one GitHub review. Diff mode needs no checkout. Agent mode reads the repo with OpenCode.
+description: Review a pull request with an OpenCode Go model and post one GitHub review plus an agent-review/<name> status. With verdict, approve the PR when every listed reviewer passed.
 
 inputs:
   reviewer:
@@ -30,8 +30,11 @@ inputs:
     description: Diff budget sent to the model.
     default: "120000"
   opencode-api-key:
-    description: OpenCode Go key.
-    required: true
+    description: OpenCode Go key. Not needed with verdict.
+    default: ""
+  verdict:
+    description: JSON list of reviewer names. When set, nothing is reviewed. The PR is approved if every one passed at its head commit, and earlier approvals are dismissed if not.
+    default: ""
   github-token:
     description: Token that can read the repo and write PR reviews.
     default: ${{ github.token }}
@@ -40,6 +43,7 @@ runs:
   using: composite
   steps:
     - name: Pick mode
+      if: inputs.verdict == ''
       id: mode
       shell: bash
       run: echo "mode=$(node "$GITHUB_ACTION_PATH/review.mjs" --print-mode)" >> "$GITHUB_OUTPUT"
@@ -71,6 +75,7 @@ runs:
       run: npm install --global --no-fund --no-audit --prefix "$HOME/.cache/agent-review/opencode-${{ inputs.opencode-version }}" "opencode-ai@${{ inputs.opencode-version }}"
 
     - name: Review
+      if: inputs.verdict == ''
       shell: bash
       run: OPENCODE_BIN="$HOME/.cache/agent-review/opencode-$OPENCODE_VERSION/bin/opencode" node "$GITHUB_ACTION_PATH/review.mjs"
       env:
@@ -87,3 +92,13 @@ runs:
         AGENT_TIMEOUT: ${{ inputs.agent-timeout }}
         WORKSPACE: ${{ github.workspace }}/.agent-review-pr
         OPENCODE_VERSION: ${{ inputs.opencode-version }}
+
+    - name: Verdict
+      if: inputs.verdict != ''
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/review.mjs" --verdict
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ inputs.pr-number || github.event.pull_request.number || github.event.issue.number }}
+        REVIEWERS: ${{ inputs.verdict }}
