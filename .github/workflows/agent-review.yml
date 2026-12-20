@@ -10,6 +10,9 @@ on:
       model:
         type: string
         default: ""
+      mode:
+        type: string
+        default: ""
       effort:
         type: string
         default: low
@@ -26,7 +29,8 @@ on:
 jobs:
   review:
     runs-on: ubuntu-slim
-    timeout-minutes: 10
+    # ubuntu-slim stops jobs at 15 minutes. Agent mode is capped at 10 inside this.
+    timeout-minutes: 14
     permissions:
       contents: read
       pull-requests: write
@@ -39,6 +43,7 @@ jobs:
         with:
           reviewer: ${{ inputs.reviewer }}
           model: ${{ inputs.model }}
+          mode: ${{ inputs.mode }}
           effort: ${{ inputs.effort }}
           include: ${{ inputs.include }}
           pr-number: ${{ inputs.pr-number }}

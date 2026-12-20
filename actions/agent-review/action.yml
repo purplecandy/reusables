@@ -1,5 +1,5 @@
 name: agent-review
-description: Review a pull request with an OpenCode Go model and post one GitHub review. No checkout, no installs.
+description: Review a pull request with an OpenCode Go model and post one GitHub review. Diff mode needs no checkout. Agent mode reads the repo with OpenCode.
 
 inputs:
   reviewer:
@@ -8,6 +8,15 @@ inputs:
   model:
     description: OpenCode Go model id. Empty uses the reviewer's default (code is glm-5.3-flash, others deepseek-v4.1-flash).
     default: ""
+  mode:
+    description: diff or agent. Empty uses the reviewer's default (code is agent, others diff).
+    default: ""
+  opencode-version:
+    description: OpenCode version for agent mode, from the opencode-ai npm package.
+    default: "1.19.6"
+  agent-timeout:
+    description: Seconds before agent mode is stopped. Keep it under the job timeout.
+    default: "600"
   effort:
     description: Reasoning effort sent to the model (none, low, medium, high).
     default: low
@@ -30,16 +39,51 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Pick mode
+      id: mode
+      shell: bash
+      run: echo "mode=$(node "$GITHUB_ACTION_PATH/review.mjs" --print-mode)" >> "$GITHUB_OUTPUT"
+      env:
+        REVIEWER: ${{ inputs.reviewer }}
+        MODE: ${{ inputs.mode }}
+
+    - name: Check out the pull request
+      if: steps.mode.outputs.mode == 'agent'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: refs/pull/${{ inputs.pr-number || github.event.pull_request.number || github.event.issue.number }}/head
+        path: .agent-review-pr
+        fetch-depth: 1
+        persist-credentials: false
+        token: ${{ inputs.github-token }}
+
+    - name: Cache OpenCode
+      if: steps.mode.outputs.mode == 'agent'
+      id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/agent-review/opencode-${{ inputs.opencode-version }}
+        key: agent-review-opencode-${{ runner.os }}-${{ runner.arch }}-${{ inputs.opencode-version }}
+
+    - name: Install OpenCode
+      if: steps.mode.outputs.mode == 'agent' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: npm install --global --no-fund --no-audit --prefix "$HOME/.cache/agent-review/opencode-${{ inputs.opencode-version }}" "opencode-ai@${{ inputs.opencode-version }}"
+
     - name: Review
       shell: bash
-      run: node "$GITHUB_ACTION_PATH/review.mjs"
+      run: OPENCODE_BIN="$HOME/.cache/agent-review/opencode-$OPENCODE_VERSION/bin/opencode" node "$GITHUB_ACTION_PATH/review.mjs"
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         OPENCODE_API_KEY: ${{ inputs.opencode-api-key }}
         REPO: ${{ github.repository }}
         PR_NUMBER: ${{ inputs.pr-number || github.event.pull_request.number || github.event.issue.number }}
         REVIEWER: ${{ inputs.reviewer }}
+        MODE: ${{ steps.mode.outputs.mode }}
         MODEL: ${{ inputs.model }}
         EFFORT: ${{ inputs.effort }}
         INCLUDE: ${{ inputs.include }}
         MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
+        AGENT_TIMEOUT: ${{ inputs.agent-timeout }}
+        WORKSPACE: ${{ github.workspace }}/.agent-review-pr
+        OPENCODE_VERSION: ${{ inputs.opencode-version }}
