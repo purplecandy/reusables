@@ -1,0 +1,45 @@
+name: agent-review
+description: Review a pull request with an OpenCode Go model and post one GitHub review. No checkout, no installs.
+
+inputs:
+  reviewer:
+    description: Prompt name in reviewers/ (code, blog, ux), or .github/reviewers/<name>.md in the calling repo.
+    default: code
+  model:
+    description: OpenCode Go model id. Empty uses the reviewer's default (code is glm-5.3-flash, others deepseek-v4.1-flash).
+    default: ""
+  effort:
+    description: Reasoning effort sent to the model (none, low, medium, high).
+    default: low
+  include:
+    description: Optional regex. Only files whose path matches are reviewed.
+    default: ""
+  pr-number:
+    description: Pull request number. Defaults to the PR of the triggering event.
+    default: ""
+  max-diff-chars:
+    description: Diff budget sent to the model.
+    default: "120000"
+  opencode-api-key:
+    description: OpenCode Go key.
+    required: true
+  github-token:
+    description: Token that can read the repo and write PR reviews.
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Review
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/review.mjs"
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        OPENCODE_API_KEY: ${{ inputs.opencode-api-key }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ inputs.pr-number || github.event.pull_request.number || github.event.issue.number }}
+        REVIEWER: ${{ inputs.reviewer }}
+        MODEL: ${{ inputs.model }}
+        EFFORT: ${{ inputs.effort }}
+        INCLUDE: ${{ inputs.include }}
+        MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}

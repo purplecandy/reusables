@@ -1,0 +1,45 @@
+name: agent-review
+
+# Reusable. Callers decide when it runs (see examples/agent-review.yml).
+on:
+  workflow_call:
+    inputs:
+      reviewer:
+        type: string
+        default: code
+      model:
+        type: string
+        default: ""
+      effort:
+        type: string
+        default: low
+      include:
+        type: string
+        default: ""
+      pr-number:
+        type: string
+        default: ""
+    secrets:
+      OPENCODE_API_KEY:
+        required: true
+
+jobs:
+  review:
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: agent-review-${{ github.repository }}-${{ inputs.pr-number || github.event.pull_request.number || github.event.issue.number }}-${{ inputs.reviewer }}
+      cancel-in-progress: true
+    steps:
+      # Keep this ref in step with the tag callers use for this workflow.
+      - uses: purplecandy/reusables/actions/agent-review@v1
+        with:
+          reviewer: ${{ inputs.reviewer }}
+          model: ${{ inputs.model }}
+          effort: ${{ inputs.effort }}
+          include: ${{ inputs.include }}
+          pr-number: ${{ inputs.pr-number }}
+          opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
