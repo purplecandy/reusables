@@ -37,7 +37,7 @@ Run it again with every repo to rotate the key. `--check` shows which repos have
 
 **Approval.** Each reviewer sets a commit status, `agent-review/<name>`. It passes when it has no new `bug` or `risk` findings and each of its earlier threads is settled. Nits never block.
 
-- **Earlier threads.** On a rerun, the reviewer reads its own unresolved threads and any replies. A thread is settled when the code now fixes it or a reply gives a sound reason. The reviewer replies on a settled thread and resolves it. A thread you resolve yourself counts as settled.
+- **Earlier threads.** On a rerun, the reviewer reads its own unresolved threads and any replies. A thread is settled when the code now fixes it or a reply gives a sound reason. The reviewer replies "Settled: …" on a thread it accepts, and that reply closes it for later runs. A newer reply from you opens it again. A thread you resolve yourself also counts as settled. GitHub does not let the Actions token resolve threads, so resolving is left to you.
 - **Verdict job.** After the reviewers finish, one job approves the PR as `github-actions[bot]` if every reviewer passed at the head commit. If one fails later, it dismisses that approval.
 - **Repo setting.** GitHub blocks Actions from approving by default. Turn on "Allow GitHub Actions to create and approve pull requests" in the repo's Actions settings, or the org's for an org repo. Until then the verdict job only logs a warning.
 - **Required reviews.** The bot's approval counts toward branch protection's required reviews. Set `approve: false` to keep the statuses without the approval, and mark the statuses as required checks instead.

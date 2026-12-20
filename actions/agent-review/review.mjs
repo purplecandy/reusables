@@ -164,7 +164,11 @@ async function earlierThreads() {
   const marker = MARKER(cfg.reviewer);
   const threads = data.repository.pullRequest.reviewThreads.nodes.filter((t) => {
     const first = t.comments.nodes[0];
-    return !t.isResolved && first && (first.body.includes(marker) || first.pullRequestReview?.body?.includes(marker));
+    const last = t.comments.nodes.at(-1);
+    // The Actions token cannot resolve threads, so our own "Settled" reply as the last word also closes one.
+    // A newer reply from someone else opens it again.
+    const settledByUs = last !== first && last.body.startsWith("Settled:") && last.body.includes(marker);
+    return !t.isResolved && !settledByUs && first && (first.body.includes(marker) || first.pullRequestReview?.body?.includes(marker));
   });
   return threads.map((t, i) => {
     const [first, ...rest] = t.comments.nodes;
@@ -194,7 +198,8 @@ function earlierText(earlier) {
   ].join("\n\n");
 }
 
-// Replies on a settled thread and resolves it. Failures only warn.
+// Replies on a settled thread, then tries to resolve it.
+// The Actions token is not allowed to resolve threads, so the reply alone is what marks it settled.
 async function settleThread(thread, reason) {
   if (cfg.dryRun) return console.log(`settle ${thread.id} ${thread.path}:${thread.line}: ${reason}`);
   try {
@@ -202,9 +207,13 @@ async function settleThread(thread, reason) {
       method: "POST",
       body: { body: `Settled: ${reason || "fixed or answered."}\n\n${MARKER(cfg.reviewer)}` },
     });
-    await graphql(`mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id } } }`, { id: thread.threadId });
   } catch (err) {
-    warn(`Could not resolve thread ${thread.path}:${thread.line}: ${err.message}`);
+    return warn(`Could not reply on thread ${thread.path}:${thread.line}: ${err.message}`);
+  }
+  try {
+    await graphql(`mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id } } }`, { id: thread.threadId });
+  } catch {
+    console.log(`Replied on ${thread.path}:${thread.line} but could not resolve it. The reply counts as settled.`);
   }
 }
 
