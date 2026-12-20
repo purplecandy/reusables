@@ -10,6 +10,7 @@ Shared workflows, actions, agent prompts and guides for the purplecandy and ampl
 | `actions/agent-review/` | The script and reviewer prompts behind that workflow. |
 | `actions/agent-review/reviewers/` | Reviewer prompts: `code`, `blog`, `ux`. The `ux` prompt holds the generic UI and UX rules. |
 | `examples/agent-review.yml` | A caller workflow to copy into a repo. |
+| `scripts/set-secret.sh` | Sets one Actions secret, such as `OPENCODE_API_KEY`, in many repos at once. |
 
 ## Agent review
 
@@ -22,7 +23,13 @@ Shared workflows, actions, agent prompts and guides for the purplecandy and ampl
 
 **Cost.** Runner time is diff mode under a minute and agent mode about 2 to 5 minutes. The model calls use your OpenCode Go allowance.
 
-**Setup.** Add an `OPENCODE_API_KEY` secret to the repo or org. Copy `examples/agent-review.yml` into `.github/workflows/`.
+**Setup.** Copy `examples/agent-review.yml` into `.github/workflows/`, then give the repo an `OPENCODE_API_KEY` secret. Org secrets cost money on the free plan, so set it per repo with the script. It asks for the key once and sets it everywhere.
+
+```bash
+scripts/set-secret.sh OPENCODE_API_KEY ampliflare/gleam-audio purplecandy/other-repo
+```
+
+Run it again with every repo to rotate the key. `--check` shows which repos have it and when it was last set.
 
 **Triggers.** The example runs when a PR opens or leaves draft. Anyone with write access can also comment `/review` to run every reviewer again.
 
