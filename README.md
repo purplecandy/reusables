@@ -19,9 +19,17 @@ Shared workflows, actions, agent prompts and guides for the purplecandy and ampl
 - **Diff mode** sends the diff to the model in one call. There is no checkout and nothing to install, so a review takes under a minute. It sees only the changed lines.
 - **Agent mode** checks out the PR and runs OpenCode with read-only tools: read, grep, glob and list. It can follow callers, types and tests outside the diff. A review takes a few minutes. Shell, edits and web access are denied, and the GitHub token is kept out of its environment.
 
+**How agent mode reads a PR.** The diff is never trimmed. It's written to `.agent-review/pr.diff`, plus `new.diff` on a follow-up pass. Each file opens with a table of contents giving every changed file's line range, and each line shows its new-file line number. The prompt is in `reviewers/_agent.md`.
+
+- **Size up, then read.** The agent reads the table of contents, works out what kind of change it is, then reads every part that carries behaviour.
+- **Specialists.** When a question would change its verdict, the agent starts a read-only `specialist` subagent for it, several in parallel if needed. Each one gets the diff paths, the ranges to read and one question. The agent checks what comes back before keeping it. Specialists can't start their own.
+- **Big diffs.** Over 200k characters, the agent is told to read the core files itself and split the rest into areas for specialists.
+- **Coverage.** The script tracks which ranges were read, by the agent or handed to a specialist. If parts were skipped, it resumes the session once and lists them. The agent can read them or explain why not.
+- **Runner.** A first job counts the changed lines. Up to 1,500, reviewers run on `ubuntu-slim` with a 10-minute agent limit. Above that, they run on `ubuntu-latest` with 45 minutes. Change this with `large-lines` and `large-runner`.
+
 `code` uses agent mode. Every other reviewer uses diff mode. Change the defaults in `DEFAULT_MODES` in `review.mjs`, or set `mode` per call.
 
-**Cost.** Runner time is diff mode under a minute and agent mode about 2 to 5 minutes. The model calls use your OpenCode Go allowance. Each pass shows its cost at list price in its status and review header, such as `$0.016`. That's what the call would cost at API rates, counted against the allowance.
+**Cost.** Runner time is diff mode under a minute and agent mode about 2 to 5 minutes on a normal PR. The model calls use your OpenCode Go allowance. Each pass shows its cost at list price in its status and review header, such as `$0.016`, specialists included. That's what the call would cost at API rates, counted against the allowance.
 
 **Setup.** Copy `examples/agent-review.yml` into `.github/workflows/`, then give the repo an `OPENCODE_API_KEY` secret. Org secrets cost money on the free plan, so set it per repo with the script. It asks for the key once and sets it everywhere.
 
@@ -64,7 +72,15 @@ A finding on a line the PR changed is an inline comment. A finding elsewhere in 
 - `approve`: default `true`.
 - `pr-number`: defaults to the PR of the event.
 
-Agent mode also takes `opencode-version` (default `1.19.6`) and `agent-timeout` in seconds (default `600`). These are on the action, not the workflow.
+Each reviewer item also takes `specialist-model`, the model for its specialists. Empty uses the reviewer's model. The workflow also takes `large-lines` (default `1500`) and `large-runner` (default `ubuntu-latest`).
+
+Agent mode also takes `opencode-version` (default `1.19.6`) and `agent-timeout` in seconds. The workflow sets the timeout from the PR's size. These are on the action, not the workflow.
+
+**See the agent's diff file.** This prints what agent mode would read, with no model call:
+
+```bash
+GH_TOKEN=$(gh auth token) REPO=owner/name PR_NUMBER=12 node actions/agent-review/review.mjs --print-diff
+```
 
 **Local dry run.** This prints the review instead of posting it. For agent mode, add `MODE=agent`, `WORKSPACE` pointing at a checkout of the PR, and `OPENCODE_BIN` if `opencode` is not on your PATH.
 

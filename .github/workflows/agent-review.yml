@@ -19,16 +19,55 @@ on:
       pr-number:
         type: string
         default: ""
+      large-lines:
+        description: Changed lines (lockfiles left out) above which reviewers run on large-runner with longer limits.
+        type: number
+        default: 1500
+      large-runner:
+        description: Runner for large PRs. ubuntu-slim stops jobs at 15 minutes, too short for a big agent review.
+        type: string
+        default: ubuntu-latest
     secrets:
       OPENCODE_API_KEY:
         required: true
 
 jobs:
+  # Measures the PR so small ones stay on ubuntu-slim and large ones get a runner with time to finish.
+  size:
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    permissions:
+      pull-requests: read
+    outputs:
+      runner: ${{ steps.size.outputs.runner }}
+      job_timeout: ${{ steps.size.outputs.job_timeout }}
+      agent_timeout: ${{ steps.size.outputs.agent_timeout }}
+    steps:
+      - id: size
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr-number || github.event.pull_request.number || github.event.issue.number }}
+          LIMIT: ${{ inputs.large-lines }}
+          LARGE: ${{ inputs.large-runner }}
+        run: |
+          lines=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
+            --jq '.[] | select(.filename | test("(^|/)(pnpm-lock\\.yaml|package-lock\\.json|yarn\\.lock|bun\\.lockb?|Cargo\\.lock)$") | not) | .additions + .deletions' \
+            | awk '{ s += $1 } END { print s + 0 }')
+          if [ "$lines" -gt "$LIMIT" ]; then
+            # Agent stops at 45 minutes, the job at 55.
+            printf 'runner=%s\njob_timeout=55\nagent_timeout=2700\n' "$LARGE" >> "$GITHUB_OUTPUT"
+          else
+            # ubuntu-slim stops jobs at 15 minutes. Agent stops at 10.
+            printf 'runner=ubuntu-slim\njob_timeout=14\nagent_timeout=600\n' >> "$GITHUB_OUTPUT"
+          fi
+          echo "$lines changed lines" >> "$GITHUB_STEP_SUMMARY"
+
   review:
     name: ${{ matrix.reviewer.name }}
-    runs-on: ubuntu-slim
-    # ubuntu-slim stops jobs at 15 minutes. Agent mode is capped at 10 inside this.
-    timeout-minutes: 14
+    needs: size
+    runs-on: ${{ needs.size.outputs.runner }}
+    timeout-minutes: ${{ fromJSON(needs.size.outputs.job_timeout) }}
     permissions:
       contents: read
       pull-requests: write
@@ -49,6 +88,8 @@ jobs:
           mode: ${{ matrix.reviewer.mode || '' }}
           effort: ${{ matrix.reviewer.effort || '' }}
           include: ${{ matrix.reviewer.include || '' }}
+          specialist-model: ${{ matrix.reviewer.specialist-model || '' }}
+          agent-timeout: ${{ needs.size.outputs.agent_timeout }}
           pr-number: ${{ inputs.pr-number }}
           opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
 

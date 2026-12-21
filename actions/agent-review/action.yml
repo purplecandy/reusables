@@ -11,6 +11,9 @@ inputs:
   mode:
     description: diff or agent. Empty uses the reviewer's default (code is agent, others diff).
     default: ""
+  specialist-model:
+    description: OpenCode Go model for specialist subagents in agent mode. Empty uses the reviewer's model.
+    default: ""
   opencode-version:
     description: OpenCode version for agent mode, from the opencode-ai npm package.
     default: "1.19.6"
@@ -92,6 +95,7 @@ runs:
         FULL: ${{ startsWith(github.event.comment.body || '', '/review full') && '1' || '' }}
         MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
         AGENT_TIMEOUT: ${{ inputs.agent-timeout }}
+        SPECIALIST_MODEL: ${{ inputs.specialist-model }}
         WORKSPACE: ${{ github.workspace }}/.agent-review-pr
         OPENCODE_VERSION: ${{ inputs.opencode-version }}
 
