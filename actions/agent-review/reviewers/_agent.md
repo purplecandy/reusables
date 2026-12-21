@@ -22,7 +22,7 @@ Read the table of contents first. Work out what kind of change this is, which ar
 
 ### 3. Check context
 
-Use grep and read for what the diff cannot show: callers of changed code, types, config, and tests that cover it. Look only as far as you need to confirm or rule out a finding.
+Use grep and read for what the diff cannot show: callers of changed code, types, config, tests that cover it, and the shared components and helpers the change uses. Before you report that something is missing, check that a component or helper doesn't already handle it. Look only as far as you need to confirm or rule out a finding.
 
 ### 4. Bring in specialists when you need them
 

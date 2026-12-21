@@ -27,7 +27,7 @@ Shared workflows, actions, agent prompts and guides for the purplecandy and ampl
 - **Coverage.** The script tracks which ranges were read, by the agent or handed to a specialist. If parts were skipped, it resumes the session once and lists them. The agent can read them or explain why not.
 - **Runner.** A first job counts the changed lines. Up to 1,500, reviewers run on `ubuntu-slim` with a 10-minute agent limit. Above that, they run on `ubuntu-latest` with 45 minutes. Change this with `large-lines` and `large-runner`.
 
-`code` uses agent mode. Every other reviewer uses diff mode. Change the defaults in `DEFAULT_MODES` in `review.mjs`, or set `mode` per call.
+`code` and `ux` use agent mode. Every other reviewer uses diff mode. Change the defaults in `DEFAULT_MODES` in `review.mjs`, or set `mode` per call.
 
 **Cost.** Runner time is diff mode under a minute and agent mode about 2 to 5 minutes on a normal PR. The model calls use your OpenCode Go allowance. Each pass shows its cost at list price in its status and review header, such as `$0.016`, specialists included. That's what the call would cost at API rates, counted against the allowance.
 

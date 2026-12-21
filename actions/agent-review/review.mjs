@@ -52,16 +52,19 @@ const DEFAULT_MODELS = {
   "*": "deepseek-v4.1-flash",
 };
 
-// Default reasoning effort per reviewer.
 const DEFAULT_SPECIALIST_MODEL = "deepseek-v4.1-flash";
+
+// Default reasoning effort per reviewer.
 const DEFAULT_EFFORT = {
   code: "high",
   "*": "low",
 };
 
-// Default mode per reviewer. Agent mode can follow callers and types but takes minutes.
+// Default mode per reviewer. Agent mode can follow callers, types and shared components
+// but takes minutes. ux needs it to see what a shared Button or formatter already does.
 const DEFAULT_MODES = {
   code: "agent",
+  ux: "agent",
   "*": "diff",
 };
 
