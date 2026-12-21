@@ -459,7 +459,8 @@ async function main() {
   await setStatus(headSha, "pending", "Reviewing…");
   const { sent, cut } = pickFiles(scope.files);
   const earlier = await earlierThreads();
-  console.log(`Scope: ${scope.kind}${scope.since ? ` since ${scope.since.slice(0, 7)}` : ""}, ${sent.length} file(s), ${earlier.length} earlier thread(s) open.`);
+  const scopeLabel = { full: "whole PR", since: `commits since ${scope.since?.slice(0, 7)}`, same: `no new commits since ${scope.since?.slice(0, 7)}` }[scope.kind];
+  console.log(`Scope: ${scopeLabel}, ${sent.length} file(s), ${earlier.length} earlier thread(s) open · ${cfg.mode} · ${cfg.model} (${cfg.effort})`);
 
   // Nothing new and nothing open: the last pass still stands.
   if (sent.length === 0 && earlier.length === 0) {
