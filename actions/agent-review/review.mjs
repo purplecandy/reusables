@@ -469,18 +469,28 @@ function runOpencode(args, env, track, deadline) {
 // `opencode run` may not stream a subagent's events. Read their cost from the session export.
 async function childCost(env, id) {
   return new Promise((resolve) => {
-    const child = spawn(cfg.opencode, ["export", id], { cwd: cfg.workspace, env, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(cfg.opencode, ["export", "--pure", id], { cwd: cfg.workspace, env, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
+    let err = "";
     child.stdout.on("data", (c) => { out += c; });
-    child.on("close", () => {
+    child.stderr.on("data", (c) => { err = (err + c).slice(-600); });
+    child.on("close", (code) => {
       try {
         const data = JSON.parse(out.slice(out.indexOf("{")));
-        resolve((data.messages ?? []).reduce((sum, m) => sum + (m.info?.role === "assistant" ? Number(m.info.cost) || 0 : 0), 0));
+        const messages = data.messages ?? [];
+        const cost = messages.reduce((sum, m) => sum + (m.info?.role === "assistant" ? Number(m.info.cost) || 0 : 0), 0);
+        console.error(`  export ${id}: ${messages.length} messages, $${cost.toFixed(4)}`);
+        resolve(cost);
       } catch {
+        const detail = (err || out).split(/\s+/).join(" ").slice(0, 300);
+        console.error(`  export ${id} failed (exit ${code}, ${out.length} bytes): ${detail}`);
         resolve(0);
       }
     });
-    child.on("error", () => resolve(0));
+    child.on("error", (e) => {
+      console.error(`  export ${id} failed: ${e.message}`);
+      resolve(0);
+    });
   });
 }
 
@@ -551,7 +561,7 @@ async function askAgent(system, { message, diffs, target }) {
   if (gaps.length && track.mainSession && Date.now() < deadline - 60_000) {
     nudged = true;
     const list = gaps.map((g) => `- ${g.path}: ${target} lines ${g.parts.map(([s, e]) => `${s}-${e}`).join(", ")}`).join("\n");
-    console.error(`  nudge: ${gaps.length} file(s) with unread ranges`);
+    console.error(`  nudge: ${gaps.length} file(s) with unread ranges: ${gaps.map((g) => g.path).join(", ")}`);
     const nudge = `Before you finish: neither you nor a specialist read these parts of ${DIFF_DIR}/${target}.\n\n${list}\n\nRead them, or hand them to specialists, then give your final JSON. If you judge them not worth reading, give your final JSON again now.`;
     text = await runOpencode([...base, "--session", track.mainSession, nudge], env, track, deadline);
   }
