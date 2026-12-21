@@ -39,12 +39,24 @@ scripts/set-secret.sh OPENCODE_API_KEY ampliflare/gleam-audio purplecandy/other-
 
 Run it again with every repo to rotate the key. `--check` shows which repos have it and when it was last set.
 
-**Triggers.** The example runs when a PR opens or leaves draft. To ask for another pass:
+**Triggers.** The example runs when a PR opens or leaves draft. It waits a minute first, so labels you add right after opening are seen. To ask for another pass:
 
 - **Comment `/review`.** Anyone with write access can do this on an open PR. It works once the workflow is on the default branch, because GitHub runs comment triggers from there.
 - **Re-run the workflow.** Use "Re-run all jobs" on the PR's checks. A re-run reviews the PR's current head, not the commit that first triggered it. This works before the workflow is merged too.
 
 You can't request a review from `github-actions[bot]`. GitHub only takes people and teams as requested reviewers.
+
+**Labels.** Two labels change what happens. Create them once per repo.
+
+```bash
+gh label create skip-ai-review -c ededed -d "Don't start an AI review on its own"
+gh label create bypass-ai-review -c fbca04 -d "AI review checks pass without a review"
+```
+
+- **`skip-ai-review`** stops reviews from starting on their own. A `/review` comment still runs one. Removing the label starts a review.
+- **`bypass-ai-review`** passes every reviewer status, so required checks pass. Adding it passes them at once, with no review. A `/review` comment still reviews and posts, but the statuses pass and nothing is approved. Removing the label starts a review.
+
+Rename them with the `skip-label` and `bypass-label` inputs, and change the wait with `delay`.
 
 **Passes.** Each pass reviews only the commits since that reviewer's last finished pass, plus its open threads. A rerun with no new commits only re-checks the threads, and skips the model when none are open. The first pass, and any pass after a force push, reviews the whole PR. Comment `/review full` to review the whole PR again.
 
@@ -72,7 +84,7 @@ A finding on a line the PR changed is an inline comment. A finding elsewhere in 
 - `approve`: default `true`.
 - `pr-number`: defaults to the PR of the event.
 
-Each reviewer item also takes `specialist-model`, the model for its specialists. Empty uses the reviewer's model. The workflow also takes `large-lines` (default `1500`) and `large-runner` (default `ubuntu-latest`).
+Each reviewer item also takes `specialist-model`, the model for its specialists. Empty uses the reviewer's model. The workflow also takes `large-lines` (default `1500`), `large-runner` (default `ubuntu-latest`), `skip-label`, `bypass-label` and `delay` (default `60` seconds).
 
 Agent mode also takes `opencode-version` (default `1.19.6`) and `agent-timeout` in seconds. The workflow sets the timeout from the PR's size. These are on the action, not the workflow.
 

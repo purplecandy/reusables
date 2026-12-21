@@ -5,7 +5,8 @@ name: agent-review
 
 on:
   pull_request:
-    types: [opened, reopened, ready_for_review]
+    # labeled and unlabeled let skip-ai-review and bypass-ai-review take effect. Other labels do nothing.
+    types: [opened, reopened, ready_for_review, labeled, unlabeled]
   issue_comment:
     types: [created]
 
@@ -15,7 +16,9 @@ permissions:
   statuses: write
 
 jobs:
-  # Runs when a PR opens or leaves draft, or when someone with write access comments "/review".
+  # Runs when a PR opens or leaves draft, when a review label changes, or when someone
+  # with write access comments "/review". The reusable workflow waits a minute after a PR
+  # opens, then reads its labels to decide.
   review:
     if: >-
       (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||

@@ -146,7 +146,15 @@ async function graphql(query, variables) {
 
 const warn = (message) => console.log(`::warning::${message.replace(/\n/g, " ")}`);
 
+// A bypass label in the plan job sets this description on its own, without a review.
+const BYPASS_ONLY = "Bypassed by label, not reviewed.";
+
 async function setStatus(sha, state, description) {
+  // With the bypass label on, the review still posts, but the gate passes.
+  if (process.env.BYPASS === "1" && (state === "failure" || state === "error")) {
+    description = `Bypassed by label · ${description}`;
+    state = "success";
+  }
   const target = process.env.GITHUB_RUN_ID
     ? `${process.env.GITHUB_SERVER_URL}/${cfg.repo}/actions/runs/${process.env.GITHUB_RUN_ID}`
     : undefined;
@@ -616,7 +624,7 @@ async function lastReviewed() {
   for (const c of commits.reverse().slice(0, 30)) {
     const combined = await gh(`/repos/${cfg.repo}/commits/${c.sha}/status?per_page=100`);
     const status = combined?.statuses?.find((s) => s.context === STATUS_CONTEXT(cfg.reviewer));
-    if (status && ["success", "failure"].includes(status.state)) return c.sha;
+    if (status && ["success", "failure"].includes(status.state) && status.description !== BYPASS_ONLY) return c.sha;
   }
   return null;
 }

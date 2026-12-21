@@ -35,6 +35,9 @@ inputs:
   opencode-api-key:
     description: OpenCode Go key. Not needed with verdict.
     default: ""
+  bypass:
+    description: Set by the reusable workflow when the bypass label is on. The review runs, but its status passes.
+    default: "false"
   verdict:
     description: JSON list of reviewer names. When set, nothing is reviewed. The PR is approved if every one passed at its head commit, and earlier approvals are dismissed if not.
     default: ""
@@ -96,6 +99,7 @@ runs:
         MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
         AGENT_TIMEOUT: ${{ inputs.agent-timeout }}
         SPECIALIST_MODEL: ${{ inputs.specialist-model }}
+        BYPASS: ${{ inputs.bypass == 'true' && '1' || '' }}
         WORKSPACE: ${{ github.workspace }}/.agent-review-pr
         OPENCODE_VERSION: ${{ inputs.opencode-version }}
 

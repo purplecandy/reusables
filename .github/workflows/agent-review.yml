@@ -27,13 +27,87 @@ on:
         description: Runner for large PRs. ubuntu-slim stops jobs at 15 minutes, too short for a big agent review.
         type: string
         default: ubuntu-latest
+      skip-label:
+        description: With this label on, opening a PR or removing a label does not start a review. A "/review" comment still does.
+        type: string
+        default: skip-ai-review
+      bypass-label:
+        description: >-
+          With this label on, every reviewer status passes, so required checks pass without a review.
+          Adding it passes them at once. A "/review" comment still reviews, but its statuses pass and nothing is approved.
+        type: string
+        default: bypass-ai-review
+      delay:
+        description: Seconds to wait after a PR opens, so labels added right away are seen before the review starts.
+        type: number
+        default: 60
     secrets:
       OPENCODE_API_KEY:
         required: true
 
 jobs:
+  # Decides from the event and the PR's labels whether to review, pass the statuses, or do nothing.
+  # Labels are read after the delay, so they are current, not as they were when the event fired.
+  plan:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+      statuses: write
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      bypass: ${{ steps.plan.outputs.bypass }}
+    steps:
+      - id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr-number || github.event.pull_request.number || github.event.issue.number }}
+          EVENT: ${{ github.event_name }}:${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          SKIP: ${{ inputs.skip-label }}
+          BYPASS: ${{ inputs.bypass-label }}
+          DELAY: ${{ inputs.delay }}
+          REVIEWERS: ${{ toJSON(fromJSON(inputs.reviewers).*.name) }}
+        run: |
+          decide() {
+            printf 'action=%s\nbypass=%s\n' "$1" "${3:-false}" >> "$GITHUB_OUTPUT"
+            echo "$2" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          case "$EVENT" in
+            pull_request*:labeled)
+              [ "$LABEL" = "$BYPASS" ] || decide none "The $LABEL label does not change the review." ;;
+            pull_request*:unlabeled)
+              [ "$LABEL" = "$BYPASS" ] || [ "$LABEL" = "$SKIP" ] || decide none "The $LABEL label does not change the review." ;;
+            pull_request*:opened|pull_request*:reopened|pull_request*:ready_for_review)
+              sleep "$DELAY" ;;
+          esac
+          # A comment, a dispatch or a push is someone asking for this review now.
+          case "$EVENT" in pull_request*) asked=false ;; *) asked=true ;; esac
+
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+          labels=$(jq -r '.labels[].name' <<<"$pr")
+          has() { grep -qxF "$1" <<<"$labels"; }
+          [ "$(jq -r .state <<<"$pr")" = open ] || decide none "PR #$PR is not open."
+
+          if has "$BYPASS"; then
+            [ "$asked" = true ] && decide review "Reviewing on request. The $BYPASS label is on, so the statuses pass." true
+            sha=$(jq -r .head.sha <<<"$pr")
+            for name in $(jq -r '.[]' <<<"$REVIEWERS"); do
+              gh api "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state=success \
+                -f context="agent-review/$name" -f description="Bypassed by label, not reviewed." >/dev/null
+            done
+            decide bypassed "The $BYPASS label is on, so every reviewer status passes without a review."
+          fi
+          [ "$asked" = false ] && has "$SKIP" && decide none "The $SKIP label is on. Comment /review to review anyway."
+          [ "$asked" = false ] && [ "$(jq -r .draft <<<"$pr")" = true ] && decide none "PR #$PR is a draft."
+          decide review "Reviewing PR #$PR."
+
   # Measures the PR so small ones stay on ubuntu-slim and large ones get a runner with time to finish.
   size:
+    needs: plan
+    if: needs.plan.outputs.action == 'review'
     runs-on: ubuntu-slim
     timeout-minutes: 3
     permissions:
@@ -65,7 +139,7 @@ jobs:
 
   review:
     name: ${{ matrix.reviewer.name }}
-    needs: size
+    needs: [plan, size]
     runs-on: ${{ needs.size.outputs.runner }}
     timeout-minutes: ${{ fromJSON(needs.size.outputs.job_timeout) }}
     permissions:
@@ -91,12 +165,16 @@ jobs:
           specialist-model: ${{ matrix.reviewer.specialist-model || '' }}
           agent-timeout: ${{ needs.size.outputs.agent_timeout }}
           pr-number: ${{ inputs.pr-number }}
+          bypass: ${{ needs.plan.outputs.bypass }}
           opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
 
   verdict:
-    needs: review
-    # Skip when a newer run cancelled this one. That run gives its own verdict.
-    if: ${{ inputs.approve && !cancelled() && !contains(needs.*.result, 'cancelled') }}
+    needs: [plan, review]
+    # Skip when a newer run cancelled this one, since that run gives its own verdict.
+    # Skip under the bypass label too: passing statuses there are not an approval.
+    if: >-
+      ${{ inputs.approve && !cancelled() && !contains(needs.*.result, 'cancelled')
+      && needs.plan.outputs.action == 'review' && needs.plan.outputs.bypass != 'true' }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
