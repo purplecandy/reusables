@@ -476,14 +476,16 @@ async function childCost(env, id) {
     child.stderr.on("data", (c) => { err = (err + c).slice(-600); });
     child.on("close", (code) => {
       try {
-        const data = JSON.parse(out.slice(out.indexOf("{")));
+        // The export prints a line before the JSON and can print more after it.
+        const data = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1));
         const messages = data.messages ?? [];
         const cost = messages.reduce((sum, m) => sum + (m.info?.role === "assistant" ? Number(m.info.cost) || 0 : 0), 0);
         console.error(`  export ${id}: ${messages.length} messages, $${cost.toFixed(4)}`);
         resolve(cost);
-      } catch {
-        const detail = (err || out).split(/\s+/).join(" ").slice(0, 300);
-        console.error(`  export ${id} failed (exit ${code}, ${out.length} bytes): ${detail}`);
+      } catch (e) {
+        const tail = out.slice(-200).split(/\s+/).join(" ");
+        const detail = err.split(/\s+/).join(" ").slice(0, 200);
+        console.error(`  export ${id} failed (exit ${code}, ${out.length} bytes, ${e.message}). Ends with: ${tail} ${detail}`);
         resolve(0);
       }
     });
