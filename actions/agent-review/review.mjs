@@ -313,7 +313,8 @@ async function askModel(system, user, session) {
     const tokens = JSON.stringify(data.usage?.opencode?.tokens ?? data.usage ?? {});
     throw new Error(`OpenCode Go returned no answer (finish: ${choice?.finish_reason}, tokens: ${tokens})`);
   }
-  return { text, usage: data.usage };
+  // OpenCode Go reports what the call would cost at list price. It counts against the Go allowance.
+  return { text, usage: { ...data.usage, cost: Number(data.usage?.opencode?.list_cost ?? data.usage?.cost ?? 0) } };
 }
 
 const AGENT_NOTES = `## How to work
@@ -414,6 +415,9 @@ function parseReview(text) {
 }
 
 let headSha = "";
+
+// List price of a pass, in the form "$0.0123". Empty when the model reported none.
+const formatCost = (cost) => (cost > 0 ? `$${cost.toFixed(cost < 0.01 ? 4 : 3)}` : "");
 
 // The newest PR commit this reviewer finished a review on, or null. A pass or a fail counts.
 async function lastReviewed() {
@@ -531,13 +535,14 @@ async function main() {
     settled.length && `${settled.length} earlier settled`,
     review.comments.length - blockingNew.length && `${review.comments.length - blockingNew.length} nits`,
   ].filter(Boolean).join(", ");
-  const description = pass ? `Passed${tally ? `: ${tally}` : ""}.` : `Needs changes: ${tally}.`;
+  const cost = formatCost(usage?.cost);
+  const description = `${pass ? `Passed${tally ? `: ${tally}` : ""}.` : `Needs changes: ${tally}.`}${cost ? ` ${cost}` : ""}`;
 
   // Post a review only when there is something new to say. Settled threads got their own replies.
   if (review.comments.length) {
     const body = [
       MARKER(cfg.reviewer),
-      `**${cfg.reviewer} review** · ${pass ? "passes" : "needs changes"} · ${scope.kind === "full" ? "whole PR" : `since ${scope.since.slice(0, 7)}`} · ${cfg.mode} · ${cfg.model} (${cfg.effort}) · ${seconds}s${usage?.tools ? ` · ${usage.tools} tool calls` : ""}`,
+      `**${cfg.reviewer} review** · ${pass ? "passes" : "needs changes"} · ${scope.kind === "full" ? "whole PR" : `since ${scope.since.slice(0, 7)}`} · ${cfg.mode} · ${cfg.model} (${cfg.effort}) · ${seconds}s${usage?.tools ? ` · ${usage.tools} tool calls` : ""}${cost ? ` · ${cost}` : ""}`,
       review.summary || "No summary.",
       loose.length ? `Notes on files outside this PR:\n${loose.join("\n")}` : "",
       cut.length ? `Not reviewed (diff too large): ${cut.map((p) => `\`${p}\``).join(", ")}` : "",

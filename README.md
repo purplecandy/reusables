@@ -21,7 +21,7 @@ Shared workflows, actions, agent prompts and guides for the purplecandy and ampl
 
 `code` uses agent mode. Every other reviewer uses diff mode. Change the defaults in `DEFAULT_MODES` in `review.mjs`, or set `mode` per call.
 
-**Cost.** Runner time is diff mode under a minute and agent mode about 2 to 5 minutes. The model calls use your OpenCode Go allowance.
+**Cost.** Runner time is diff mode under a minute and agent mode about 2 to 5 minutes. The model calls use your OpenCode Go allowance. Each pass shows its cost at list price in its status and review header, such as `$0.016`. That's what the call would cost at API rates, counted against the allowance.
 
 **Setup.** Copy `examples/agent-review.yml` into `.github/workflows/`, then give the repo an `OPENCODE_API_KEY` secret. Org secrets cost money on the free plan, so set it per repo with the script. It asks for the key once and sets it everywhere.
 
