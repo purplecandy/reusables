@@ -1,0 +1,137 @@
+name: ts-typecheck
+
+# Installs a JavaScript project and runs its type check. Works with pnpm and npm,
+# and with a project in a subfolder, such as video/ or site/.
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Folder with the package.json to check. Relative to the repo root.
+        type: string
+        default: "."
+      command:
+        description: >-
+          Type-check command, run in working-directory. Empty runs the first script found
+          from types:check, typecheck and type-check, else tsc --noEmit.
+        type: string
+        default: ""
+      before:
+        description: Command run after install and before the check, such as building a shared package.
+        type: string
+        default: ""
+      node-version:
+        description: Empty reads .nvmrc from working-directory or the repo root, else uses 26.
+        type: string
+        default: ""
+      pnpm-version:
+        description: Used only when package.json has no packageManager field.
+        type: string
+        default: "10"
+      submodules:
+        description: Check out submodules too, as actions/checkout takes it (false, true or recursive).
+        type: string
+        default: "false"
+      runs-on:
+        type: string
+        default: ubuntu-slim
+
+permissions:
+  contents: read
+
+jobs:
+  types:
+    name: types
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: ${{ inputs.submodules }}
+          persist-credentials: false
+
+      # Finds the lockfile in working-directory or the nearest folder above it,
+      # which picks the package manager and where to install.
+      - name: Find project
+        id: find
+        env:
+          WD: ${{ inputs.working-directory }}
+          NODE_IN: ${{ inputs.node-version }}
+          PNPM_IN: ${{ inputs.pnpm-version }}
+        run: |
+          wd="${WD%/}"; [ -z "$wd" ] && wd="."
+          [ -f "$wd/package.json" ] || { echo "::error::No package.json in $wd"; exit 1; }
+          dir="$wd"; pm=""
+          while :; do
+            if [ -f "$dir/pnpm-lock.yaml" ]; then pm=pnpm; lock="$dir/pnpm-lock.yaml"; break; fi
+            if [ -f "$dir/package-lock.json" ]; then pm=npm; lock="$dir/package-lock.json"; break; fi
+            [ "$dir" = "." ] && break
+            dir="$(dirname "$dir")"
+          done
+          [ -n "$pm" ] || { echo "::error::No pnpm-lock.yaml or package-lock.json in $wd or above it"; exit 1; }
+
+          node="$NODE_IN"
+          if [ -z "$node" ]; then
+            for f in "$wd/.nvmrc" "$dir/.nvmrc" ".nvmrc"; do
+              [ -f "$f" ] && { node="$(tr -d '[:space:]' < "$f")"; break; }
+            done
+          fi
+          node="${node:-26}"
+
+          # pnpm/action-setup fails when both packageManager and a version are given.
+          pnpm_version=""
+          if [ "$pm" = pnpm ] && ! jq -e '.packageManager // "" | startswith("pnpm@")' "$dir/package.json" >/dev/null; then
+            pnpm_version="$PNPM_IN"
+          fi
+
+          {
+            echo "wd=$wd"; echo "root=$dir"; echo "pm=$pm"; echo "lock=$lock"
+            echo "node=$node"; echo "pnpm_version=$pnpm_version"
+          } >> "$GITHUB_OUTPUT"
+          echo "$pm project in $wd, installed from $dir, Node $node"
+
+      - if: steps.find.outputs.pm == 'pnpm'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ steps.find.outputs.pnpm_version }}
+          package_json_file: ${{ steps.find.outputs.root }}/package.json
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.find.outputs.node }}
+          cache: ${{ steps.find.outputs.pm }}
+          cache-dependency-path: ${{ steps.find.outputs.lock }}
+
+      - name: Install
+        working-directory: ${{ steps.find.outputs.root }}
+        env:
+          PM: ${{ steps.find.outputs.pm }}
+        run: |
+          if [ "$PM" = pnpm ]; then pnpm install --frozen-lockfile; else npm ci; fi
+
+      - name: Before
+        if: inputs.before != ''
+        working-directory: ${{ steps.find.outputs.wd }}
+        env:
+          BEFORE: ${{ inputs.before }}
+        run: eval "$BEFORE"
+
+      - name: Type check
+        working-directory: ${{ steps.find.outputs.wd }}
+        env:
+          PM: ${{ steps.find.outputs.pm }}
+          COMMAND: ${{ inputs.command }}
+        run: |
+          if [ -n "$COMMAND" ]; then
+            echo "+ $COMMAND"; eval "$COMMAND"; exit
+          fi
+          for s in types:check typecheck type-check; do
+            if jq -e --arg s "$s" '.scripts[$s] // empty' package.json >/dev/null; then
+              echo "+ $PM run $s"; "$PM" run "$s"; exit
+            fi
+          done
+          if [ "$PM" = pnpm ]; then cmd=(pnpm exec tsc --noEmit); else cmd=(npx --no-install tsc --noEmit); fi
+          echo "+ ${cmd[*]}"; "${cmd[@]}"

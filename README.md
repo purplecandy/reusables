@@ -10,7 +10,23 @@ Shared workflows, actions, agent prompts and guides for the purplecandy and ampl
 | `actions/agent-review/` | The script and reviewer prompts behind that workflow. |
 | `actions/agent-review/reviewers/` | Reviewer prompts: `code`, `blog`, `ux`. The `ux` prompt holds the generic UI and UX rules. |
 | `examples/agent-review.yml` | A caller workflow to copy into a repo. |
+| `.github/workflows/ts-typecheck.yml` | Installs a JavaScript project with pnpm or npm and runs its type check. |
+| `examples/ts-typecheck.yml` | A caller workflow for the type check. |
 | `scripts/set-secret.sh` | Sets one Actions secret, such as `OPENCODE_API_KEY`, in many repos at once. |
+
+## Type check
+
+**What it runs.** The workflow installs the project, then runs its `types:check`, `typecheck` or `type-check` script. A project with none of these gets `tsc --noEmit`.
+
+**Setup.** Copy `examples/ts-typecheck.yml` into `.github/workflows/`. It runs on every PR, whatever the base branch, and on pushes to `main`. It needs no secrets.
+
+- **Package manager.** It finds `pnpm-lock.yaml` or `package-lock.json` in the project folder or the nearest folder above. It installs from there, so a pnpm workspace installs once from its root.
+- **Node.** It reads `.nvmrc`, and uses Node 26 when there is none. pnpm comes from `packageManager` in `package.json`.
+- **A project in a subfolder.** Add a job with `working-directory`, such as `video`. Each folder gets its own job.
+
+**Inputs.** `working-directory`, `command`, `before`, `node-version`, `pnpm-version`, `submodules` and `runs-on` (default `ubuntu-slim`). `before` runs after install, for example to build a shared package the check imports. An Astro site passes `command: npm run check`.
+
+TypeScript 7 doesn't load `@types/*` on its own. If `node` types go missing, add `"types": ["node"]` to the tsconfig.
 
 ## Agent review
 

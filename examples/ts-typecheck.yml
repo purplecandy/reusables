@@ -1,0 +1,26 @@
+name: types
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: types-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Runs the repo's types:check, typecheck or type-check script, else tsc --noEmit.
+  types:
+    uses: purplecandy/reusables/.github/workflows/ts-typecheck.yml@v1
+
+  # A second project in a subfolder gets its own job. Pass command when it has no
+  # type-check script, such as an Astro site.
+  # video:
+  #   uses: purplecandy/reusables/.github/workflows/ts-typecheck.yml@v1
+  #   with:
+  #     working-directory: video
+  #     command: npx tsc --noEmit
