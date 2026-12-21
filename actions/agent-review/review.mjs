@@ -35,6 +35,7 @@
 // REVIEWERS (JSON list of reviewer names), DRY_RUN.
 
 import { spawn } from "node:child_process";
+import { closeSync, openSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -466,15 +467,18 @@ function runOpencode(args, env, track, deadline) {
   });
 }
 
-// `opencode run` may not stream a subagent's events. Read their cost from the session export.
+// `opencode run` does not stream a subagent's events. Read their cost from the session export.
+// The export goes straight to a file: through a pipe, OpenCode exits before a large one is flushed.
 async function childCost(env, id) {
+  const file = join(process.env.RUNNER_TEMP || tmpdir(), `agent-review-export-${id}.json`);
+  const fd = openSync(file, "w");
   return new Promise((resolve) => {
-    const child = spawn(cfg.opencode, ["export", "--pure", id], { cwd: cfg.workspace, env, stdio: ["ignore", "pipe", "pipe"] });
-    let out = "";
+    const child = spawn(cfg.opencode, ["export", "--pure", id], { cwd: cfg.workspace, env, stdio: ["ignore", fd, "pipe"] });
     let err = "";
-    child.stdout.on("data", (c) => { out += c; });
     child.stderr.on("data", (c) => { err = (err + c).slice(-600); });
     child.on("close", (code) => {
+      closeSync(fd);
+      const out = readFileSync(file, "utf8");
       try {
         // The export prints a line before the JSON and can print more after it.
         const data = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1));
@@ -490,6 +494,7 @@ async function childCost(env, id) {
       }
     });
     child.on("error", (e) => {
+      closeSync(fd);
       console.error(`  export ${id} failed: ${e.message}`);
       resolve(0);
     });
@@ -556,7 +561,10 @@ async function askAgent(system, { message, diffs, target }) {
     ...track.reads.filter((r) => r.file.endsWith(`${DIFF_DIR}/${target}`)).map((r) => [r.start, r.end]),
     ...delegated,
   ];
+  // Prose is skimmed on purpose, so only code counts toward coverage.
+  const prose = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
   const gaps = (target ? diffs[target].ranges : [])
+    .filter((range) => !prose.test(range.path))
     .map((range) => ({ path: range.path, parts: uncoveredParts(range, covered) }))
     .filter((g) => g.parts.length);
   let nudged = false;
