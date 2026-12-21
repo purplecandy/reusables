@@ -10,7 +10,8 @@
 //   REVIEWER            prompt name in reviewers/ (default: code)
 //   MODEL               OpenCode Go model id, with or without the opencode-go/ prefix.
 //                       Empty picks the reviewer's default from DEFAULT_MODELS.
-//   EFFORT              reasoning_effort: none, low, medium, high (default: low)
+//   EFFORT              reasoning effort: none, low, medium, high. Empty picks the reviewer's
+//                       default from DEFAULT_EFFORT.
 //   MODE                diff or agent. Empty picks the reviewer's default from DEFAULT_MODES.
 //                       diff: one model call with the diff. agent: OpenCode with read-only
 //                       tools on a checkout of the PR, so it can read and search the repo.
@@ -19,7 +20,11 @@
 //   AGENT_TIMEOUT       agent mode: seconds before the agent is stopped (default: 600)
 //   INCLUDE             optional regex; only files whose path matches are reviewed
 //   MAX_DIFF_CHARS      diff budget sent to the model (default: 120000)
+//   FULL=1              review the whole PR, not just the commits since the last pass
 //   DRY_RUN=1           print the review instead of posting it
+//
+// A pass reviews the commits since this reviewer's last finished pass, plus its open threads.
+// The first pass, or one after a force push, reviews the whole PR.
 //
 // Each reviewer reports pass or fail as a commit status named agent-review/<name>.
 // It passes when it has no new bug or risk findings, and each of its earlier threads is
@@ -42,8 +47,14 @@ const USER_AGENT = "purplecandy-reusables-agent-review/0.1";
 // Default model per reviewer. Any reviewer not listed uses "*".
 // Change a default here, or override it per call with the model input.
 const DEFAULT_MODELS = {
-  code: "glm-5.3-flash",
+  code: "glm-5.3",
   "*": "deepseek-v4.1-flash",
+};
+
+// Default reasoning effort per reviewer.
+const DEFAULT_EFFORT = {
+  code: "high",
+  "*": "low",
 };
 
 // Default mode per reviewer. Agent mode can follow callers and types but takes minutes.
@@ -81,7 +92,8 @@ const cfg = {
   workspace: env("WORKSPACE", process.cwd()),
   opencode: env("OPENCODE_BIN", "opencode"),
   agentTimeout: Number(env("AGENT_TIMEOUT", "600")),
-  effort: env("EFFORT", "low"),
+  effort: process.env.EFFORT || DEFAULT_EFFORT[reviewerName] || DEFAULT_EFFORT["*"],
+  full: process.env.FULL === "1",
   include: process.env.INCLUDE ? new RegExp(process.env.INCLUDE) : null,
   maxDiff: Number(env("MAX_DIFF_CHARS", "120000")),
   dryRun: process.env.DRY_RUN === "1",
@@ -191,7 +203,7 @@ function earlierText(earlier) {
   return [
     "## Earlier findings\n\nYour previous review of this pull request left these open. Decide on each one.",
     ...earlier.map((e) => [
-      `${e.id} · ${e.path}:${e.line}${e.outdated ? " (this code has changed since)" : ""}`,
+      `${e.id} · ${e.path}${e.line ? `:${e.line}` : " (whole file)"}${e.outdated ? " (this code has changed since)" : ""}`,
       `Finding: ${e.body}`,
       ...e.replies.map((r) => `Reply from ${r.author}: ${r.body}`),
     ].join("\n")),
@@ -403,41 +415,81 @@ function parseReview(text) {
 
 let headSha = "";
 
+// The newest PR commit this reviewer finished a review on, or null. A pass or a fail counts.
+async function lastReviewed() {
+  const commits = [];
+  for (let page = 1; page <= 3; page++) {
+    const batch = await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}/commits?per_page=100&page=${page}`);
+    commits.push(...(batch ?? []));
+    if (!batch || batch.length < 100) break;
+  }
+  for (const c of commits.reverse().slice(0, 30)) {
+    const combined = await gh(`/repos/${cfg.repo}/commits/${c.sha}/status?per_page=100`);
+    const status = combined?.statuses?.find((s) => s.context === STATUS_CONTEXT(cfg.reviewer));
+    if (status && ["success", "failure"].includes(status.state)) return c.sha;
+  }
+  return null;
+}
+
+// Picks what this pass reviews: the whole PR, only the commits since the last pass, or nothing new.
+async function reviewScope(fullFiles) {
+  const last = cfg.full ? null : await lastReviewed();
+  if (!last) return { kind: "full", files: fullFiles };
+  if (last === headSha) return { kind: "same", files: [], since: last };
+  const compare = await gh(`/repos/${cfg.repo}/compare/${last}...${headSha}`);
+  // After a force push the old commit is no longer behind the head, so review everything.
+  if (!compare || compare.status !== "ahead") return { kind: "full", files: fullFiles };
+  const diff = await gh(`/repos/${cfg.repo}/compare/${last}...${headSha}`, { accept: "application/vnd.github.diff" });
+  return { kind: "since", files: parseDiff(diff), since: last };
+}
+
 async function main() {
   const pr = await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}`);
   headSha = pr.head.sha;
   const diff = await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}`, { accept: "application/vnd.github.diff" });
-  const { sent, cut } = pickFiles(parseDiff(diff));
+  const prFiles = parseDiff(diff).filter((f) => !SKIP.some((re) => re.test(f.path)) && (!cfg.include || cfg.include.test(f.path)));
 
-  if (sent.length === 0) {
+  if (prFiles.length === 0) {
     console.log(`No files for reviewer "${cfg.reviewer}". Skipping.`);
     await setStatus(headSha, "success", "No matching files changed.");
     return;
   }
-  await setStatus(headSha, "pending", "Reviewing…");
 
+  const scope = await reviewScope(prFiles);
+  await setStatus(headSha, "pending", "Reviewing…");
+  const { sent, cut } = pickFiles(scope.files);
   const earlier = await earlierThreads();
-  const earlierBlock = earlierText(earlier);
-  if (earlier.length) console.log(`${earlier.length} earlier thread(s) still open.`);
+  console.log(`Scope: ${scope.kind}${scope.since ? ` since ${scope.since.slice(0, 7)}` : ""}, ${sent.length} file(s), ${earlier.length} earlier thread(s) open.`);
+
+  // Nothing new and nothing open: the last pass still stands.
+  if (sent.length === 0 && earlier.length === 0) {
+    const description = `Passed: no new changes since ${scope.since?.slice(0, 7) ?? "the last review"}.`;
+    await setStatus(headSha, "success", description);
+    console.log(`${cfg.reviewer}: ${description}`);
+    return;
+  }
+
+  const scopeNote = {
+    full: "The diff covers the whole pull request.",
+    since: `This is a follow-up pass. You reviewed this pull request at ${scope.since?.slice(0, 7)}. The diff shows only the commits since then. Review those, and decide on your earlier findings.`,
+    same: "Nothing changed since your last pass. Only decide on your earlier findings, using the replies and the code.",
+  }[scope.kind];
 
   const system = await loadPrompt(headSha);
   const intro = [
     pr.body ? `Description:\n${pr.body.slice(0, 4000)}` : "No description.",
+    scopeNote,
     cut.length ? `Left out of the diff for size: ${cut.join(", ")}` : "",
-    earlierBlock,
+    earlierText(earlier),
   ];
-  const user = [
-    `Pull request #${cfg.pr} in ${cfg.repo}: ${pr.title}`,
-    ...intro,
-    "Diff:",
-    sent.map((f) => f.text).join(""),
-  ].filter(Boolean).join("\n\n");
+  const diffText = sent.map((f) => f.text).join("") || "(no new changes)";
+  const user = [`Pull request #${cfg.pr} in ${cfg.repo}: ${pr.title}`, ...intro, "Diff:", diffText].filter(Boolean).join("\n\n");
 
   const started = Date.now();
   const session = `${cfg.repo}#${cfg.pr}:${cfg.reviewer}:${headSha.slice(0, 12)}`;
   const { text, usage } = cfg.mode === "agent"
     ? await askAgent(system, {
-        diff: sent.map((f) => f.text).join(""),
+        diff: diffText,
         message: [
           `Review pull request #${cfg.pr} in ${cfg.repo}: ${pr.title}`,
           ...intro,
@@ -447,20 +499,24 @@ async function main() {
     : await askModel(system, user, session);
   const review = parseReview(text);
 
-  // Earlier threads: settled ones get a reply and are resolved. The rest stay open.
+  // Earlier threads: settled ones get a reply. The rest stay open.
   const decisions = new Map(review.earlier.map((e) => [String(e.id), e]));
   const settled = earlier.filter((e) => decisions.get(e.id)?.status === "settled");
   const stillOpen = earlier.filter((e) => !settled.includes(e));
   for (const e of settled) await settleThread(e, String(decisions.get(e.id).reason ?? "").trim());
 
-  // GitHub rejects the whole review if one comment points outside the diff.
-  const byPath = new Map(sent.map((f) => [f.path, f.lines]));
+  // Inline comments must sit on a line of the PR diff. Other lines in a PR file get a file comment,
+  // so they still form a thread you can reply to. Files outside the PR go in the review body.
+  const byPath = new Map(prFiles.map((f) => [f.path, f.lines]));
   const inline = [];
+  const fileLevel = [];
   const loose = [];
   for (const c of review.comments) {
-    const line = Number(c.line);
+    const line = Number(c.line) || 0;
     const body = `${c.severity ? `**${c.severity}:** ` : ""}${String(c.body ?? "").trim()}`;
-    if (byPath.get(c.path)?.has(line)) inline.push({ path: c.path, line, side: "RIGHT", body: `${body}\n\n${MARKER(cfg.reviewer)}` });
+    const lines = byPath.get(c.path);
+    if (lines?.has(line)) inline.push({ path: c.path, line, side: "RIGHT", body: `${body}\n\n${MARKER(cfg.reviewer)}` });
+    else if (lines) fileLevel.push({ path: c.path, body: `${body}${line ? `\n\n(line ${line})` : ""}\n\n${MARKER(cfg.reviewer)}` });
     else loose.push(`- \`${c.path}${line ? `:${line}` : ""}\` ${body}`);
   }
 
@@ -480,20 +536,28 @@ async function main() {
   if (review.comments.length) {
     const body = [
       MARKER(cfg.reviewer),
-      `**${cfg.reviewer} review** · ${pass ? "passes" : "needs changes"} · ${cfg.mode} · ${cfg.model} (${cfg.effort}) · ${seconds}s${usage?.tools ? ` · ${usage.tools} tool calls` : ""}`,
+      `**${cfg.reviewer} review** · ${pass ? "passes" : "needs changes"} · ${scope.kind === "full" ? "whole PR" : `since ${scope.since.slice(0, 7)}`} · ${cfg.mode} · ${cfg.model} (${cfg.effort}) · ${seconds}s${usage?.tools ? ` · ${usage.tools} tool calls` : ""}`,
       review.summary || "No summary.",
-      loose.length ? `Notes outside the changed lines:\n${loose.join("\n")}` : "",
+      loose.length ? `Notes on files outside this PR:\n${loose.join("\n")}` : "",
       cut.length ? `Not reviewed (diff too large): ${cut.map((p) => `\`${p}\``).join(", ")}` : "",
     ].filter(Boolean).join("\n\n");
     const payload = { commit_id: headSha, event: "COMMENT", body, comments: inline };
-    if (cfg.dryRun) console.log(JSON.stringify({ payload, usage }, null, 2));
-    else await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}/reviews`, { method: "POST", body: payload });
+    if (cfg.dryRun) console.log(JSON.stringify({ payload, fileLevel, usage }, null, 2));
+    else {
+      await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}/reviews`, { method: "POST", body: payload });
+      for (const f of fileLevel) {
+        await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}/comments`, {
+          method: "POST",
+          body: { commit_id: headSha, path: f.path, subject_type: "file", body: f.body },
+        });
+      }
+    }
   } else {
     console.log(`Summary: ${review.summary || "No findings."}`);
   }
 
   await setStatus(headSha, pass ? "success" : "failure", description);
-  console.log(`${cfg.reviewer}: ${description} ${inline.length} inline, ${loose.length} loose, ${seconds}s.`);
+  console.log(`${cfg.reviewer}: ${description} ${inline.length} inline, ${fileLevel.length} file, ${loose.length} loose, ${seconds}s.`);
 }
 
 // Approves when every reviewer's status passed on the PR head. Otherwise dismisses its own approvals.

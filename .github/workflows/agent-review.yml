@@ -47,7 +47,7 @@ jobs:
           reviewer: ${{ matrix.reviewer.name }}
           model: ${{ matrix.reviewer.model || '' }}
           mode: ${{ matrix.reviewer.mode || '' }}
-          effort: ${{ matrix.reviewer.effort || 'low' }}
+          effort: ${{ matrix.reviewer.effort || '' }}
           include: ${{ matrix.reviewer.include || '' }}
           pr-number: ${{ inputs.pr-number }}
           opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}

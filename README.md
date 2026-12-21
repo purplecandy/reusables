@@ -31,7 +31,14 @@ scripts/set-secret.sh OPENCODE_API_KEY ampliflare/gleam-audio purplecandy/other-
 
 Run it again with every repo to rotate the key. `--check` shows which repos have it and when it was last set.
 
-**Triggers.** The example runs when a PR opens or leaves draft. Anyone with write access can also comment `/review` to run every reviewer again.
+**Triggers.** The example runs when a PR opens or leaves draft. To ask for another pass:
+
+- **Comment `/review`.** Anyone with write access can do this on an open PR. It works once the workflow is on the default branch, because GitHub runs comment triggers from there.
+- **Re-run the workflow.** Use "Re-run all jobs" on the PR's checks. A re-run reviews the PR's current head, not the commit that first triggered it. This works before the workflow is merged too.
+
+You can't request a review from `github-actions[bot]`. GitHub only takes people and teams as requested reviewers.
+
+**Passes.** Each pass reviews only the commits since that reviewer's last finished pass, plus its open threads. A rerun with no new commits only re-checks the threads, and skips the model when none are open. The first pass, and any pass after a force push, reviews the whole PR. Comment `/review full` to review the whole PR again.
 
 **Reviewers.** List them in the `reviewers` input. Each one runs as its own job. Use `include` to limit a reviewer to some paths, such as Markdown for `blog`. A reviewer with no matching files skips itself and passes.
 
@@ -42,7 +49,7 @@ Run it again with every repo to rotate the key. `--check` shows which repos have
 - **Repo setting.** GitHub blocks Actions from approving by default. Turn on "Allow GitHub Actions to create and approve pull requests" in the repo's Actions settings, or the org's for an org repo. Until then the verdict job only logs a warning.
 - **Required reviews.** The bot's approval counts toward branch protection's required reviews. Set `approve: false` to keep the statuses without the approval, and mark the statuses as required checks instead.
 
-A review is posted only when there are new findings. A clean pass shows as the green status and the approval.
+A finding on a line the PR changed is an inline comment. A finding elsewhere in a changed file is a file comment, so it's also a thread you can answer. A review is posted only when there are new findings. A clean pass shows as the green status and the approval.
 
 **Repo rules.** Put `.github/reviewers/<name>.md` in a repo to add rules to a reviewer. A file with a new name makes a new reviewer. The repo's `AGENTS.md` is sent as context too.
 
@@ -50,9 +57,9 @@ A review is posted only when there are new findings. A clean pass shows as the g
 
 - `reviewers`: JSON list. Default `[{"name":"code"}]`. Each item takes:
   - `name`: prompt name.
-  - `model`: OpenCode Go model id, such as `opencode-go/kimi-k3`. Empty uses the reviewer's default. `code` uses `glm-5.3-flash` and every other reviewer uses `deepseek-v4.1-flash`. Change the defaults in `DEFAULT_MODELS` in `review.mjs`.
+  - `model`: OpenCode Go model id, such as `opencode-go/kimi-k3`. Empty uses the reviewer's default. `code` uses `glm-5.3` and every other reviewer uses `deepseek-v4.1-flash`. Change the defaults in `DEFAULT_MODELS` in `review.mjs`.
   - `mode`: `diff` or `agent`. Empty uses the reviewer's default.
-  - `effort`: reasoning effort. Default `low`. Without it some models think until they run out of tokens.
+  - `effort`: reasoning effort. Empty uses the reviewer's default: `high` for `code`, `low` for the rest. Change them in `DEFAULT_EFFORT` in `review.mjs`. Without a cap some models think until they run out of tokens.
   - `include`: regex of paths to review. In JSON, write a backslash as `\\`.
 - `approve`: default `true`.
 - `pr-number`: defaults to the PR of the event.

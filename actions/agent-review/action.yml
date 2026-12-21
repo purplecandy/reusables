@@ -6,7 +6,7 @@ inputs:
     description: Prompt name in reviewers/ (code, blog, ux), or .github/reviewers/<name>.md in the calling repo.
     default: code
   model:
-    description: OpenCode Go model id. Empty uses the reviewer's default (code is glm-5.3-flash, others deepseek-v4.1-flash).
+    description: OpenCode Go model id. Empty uses the reviewer's default (code is glm-5.3, others deepseek-v4.1-flash).
     default: ""
   mode:
     description: diff or agent. Empty uses the reviewer's default (code is agent, others diff).
@@ -18,8 +18,8 @@ inputs:
     description: Seconds before agent mode is stopped. Keep it under the job timeout.
     default: "600"
   effort:
-    description: Reasoning effort sent to the model (none, low, medium, high).
-    default: low
+    description: Reasoning effort (none, low, medium, high). Empty uses the reviewer's default (code is high, others low).
+    default: ""
   include:
     description: Optional regex. Only files whose path matches are reviewed.
     default: ""
@@ -88,6 +88,8 @@ runs:
         MODEL: ${{ inputs.model }}
         EFFORT: ${{ inputs.effort }}
         INCLUDE: ${{ inputs.include }}
+        # "/review full" reviews the whole PR instead of the commits since the last pass.
+        FULL: ${{ startsWith(github.event.comment.body || '', '/review full') && '1' || '' }}
         MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
         AGENT_TIMEOUT: ${{ inputs.agent-timeout }}
         WORKSPACE: ${{ github.workspace }}/.agent-review-pr
