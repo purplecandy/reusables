@@ -20,6 +20,8 @@ A security hole that anyone the code lets in can trigger on purpose is `P1` at l
 
 For interface and writing reviews, `P1` is a problem most people meet on the main task, such as a primary control with no label. Polish and less common states are `P2`.
 
+A finding needs a problem you found. Not being able to check something isn't a finding, such as a shared workflow, package or service outside the repo. The pull request's own CI shows whether that part runs. Say what you couldn't check in `summary` instead.
+
 ## Findings
 
 Each finding has a short `title` that says what is wrong, not what to do. The `body` states the problem in two or three sentences: what breaks and who it hits.
