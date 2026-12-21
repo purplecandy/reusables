@@ -12,7 +12,7 @@ inputs:
     description: diff or agent. Empty uses the reviewer's default (code is agent, others diff).
     default: ""
   specialist-model:
-    description: OpenCode Go model for specialist subagents in agent mode. Empty uses the reviewer's model.
+    description: OpenCode Go model for specialist subagents in agent mode. Empty uses deepseek-v4.1-flash.
     default: ""
   opencode-version:
     description: OpenCode version for agent mode, from the opencode-ai npm package.

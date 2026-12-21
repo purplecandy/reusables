@@ -96,7 +96,7 @@ Each finding states the problem in two or three sentences. A non-obvious fix add
 - `approve`: default `true`.
 - `pr-number`: defaults to the PR of the event.
 
-Each reviewer item also takes `specialist-model`, the model for its specialists. Empty uses the reviewer's model. The workflow also takes `large-lines` (default `1500`), `large-runner` (default `ubuntu-latest`), `skip-label`, `bypass-label`, `delay` (default `60` seconds) and `full`, which reviews the whole PR like `/review full`.
+Each reviewer item also takes `specialist-model`, the model for its specialists. It defaults to `deepseek-v4.1-flash`, which does the bulk reading cheaply while the reviewer's own model checks what comes back. The workflow also takes `large-lines` (default `1500`), `large-runner` (default `ubuntu-latest`), `skip-label`, `bypass-label`, `delay` (default `60` seconds) and `full`, which reviews the whole PR like `/review full`.
 
 Agent mode also takes `opencode-version` (default `1.19.6`) and `agent-timeout` in seconds. The workflow sets the timeout from the PR's size. These are on the action, not the workflow.
 

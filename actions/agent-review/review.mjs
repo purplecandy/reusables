@@ -53,6 +53,7 @@ const DEFAULT_MODELS = {
 };
 
 // Default reasoning effort per reviewer.
+const DEFAULT_SPECIALIST_MODEL = "deepseek-v4.1-flash";
 const DEFAULT_EFFORT = {
   code: "high",
   "*": "low",
@@ -539,7 +540,8 @@ async function askAgent(system, { message, diffs, target }) {
   const orchestrator = await readFile(join(HERE, "reviewers", "_agent.md"), "utf8");
   const specialist = await readFile(join(HERE, "reviewers", "_specialist.md"), "utf8");
   const deny = { edit: "deny", bash: "deny", webfetch: "deny", websearch: "deny", codesearch: "deny", external_directory: "deny" };
-  const specialistModel = (process.env.SPECIALIST_MODEL || cfg.model).replace(/^opencode-go\//, "");
+  // Specialists read a lot and answer one narrow question, so a cheaper model does the bulk of the reading.
+  const specialistModel = (process.env.SPECIALIST_MODEL || DEFAULT_SPECIALIST_MODEL).replace(/^opencode-go\//, "");
   const config = {
     $schema: "https://opencode.ai/config.json",
     share: "disabled",
