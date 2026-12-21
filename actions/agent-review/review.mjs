@@ -114,7 +114,28 @@ const MARKER = (name) => `<!-- reusables-agent-review:${name} -->`;
 const VERDICT_MARKER = "<!-- reusables-agent-review-verdict -->";
 const STATUS_CONTEXT = (name) => `agent-review/${name}`;
 const stripMarkers = (text) => String(text ?? "").replace(/<!-- reusables-agent-review[^>]*-->/g, "").trim();
-const blocks = (severity) => severity !== "nit";
+// P0 and P1 block a pass. Older reviews used bug, risk and nit, so those still read.
+const severityOf = (value) => {
+  const s = String(value ?? "").trim().toUpperCase();
+  if (["P0", "P1", "P2"].includes(s)) return s;
+  return s === "NIT" ? "P2" : "P1";
+};
+const blocks = (severity) => severityOf(severity) !== "P2";
+
+// The collapsed brief under a finding. The four-backtick fence keeps it one copyable block.
+function detailsBlock(title, details) {
+  const text = String(details ?? "").trim();
+  if (!text) return "";
+  return `<details><summary>Technical details</summary>\n\n\`\`\`\`markdown\n# ${title}\n\n${text}\n\`\`\`\`\n\n</details>`;
+}
+
+// A P0 or P1 as GitHub shows it: tag and title, the problem, then the brief.
+function findingText(f) {
+  const title = String(f.title ?? "").trim() || "Finding";
+  return [`**${severityOf(f.severity)} · ${title}**`, String(f.body ?? "").trim(), detailsBlock(title, f.details)]
+    .filter(Boolean)
+    .join("\n\n");
+}
 
 async function gh(path, { accept = "application/vnd.github+json", method = "GET", body } = {}) {
   const res = await fetch(`https://api.github.com${path}`, {
@@ -202,8 +223,8 @@ async function earlierThreads() {
       path: t.path,
       line: t.line ?? t.originalLine,
       outdated: t.isOutdated,
-      severity: first.body.match(/^\*\*(bug|risk|nit):\*\*/)?.[1] ?? "risk",
-      body: stripMarkers(first.body),
+      severity: severityOf(first.body.match(/^\*\*(P[012]|bug|risk|nit)\b/)?.[1]),
+      body: stripMarkers(first.body).slice(0, 4000),
       replies: rest.map((c) => ({ author: c.author?.login ?? "ghost", body: stripMarkers(c.body).slice(0, 2000) })),
     };
   });
@@ -214,7 +235,7 @@ function earlierText(earlier) {
   return [
     "## Earlier findings\n\nYour previous review of this pull request left these open. Decide on each one.",
     ...earlier.map((e) => [
-      `${e.id} · ${e.path}${e.line ? `:${e.line}` : " (whole file)"}${e.outdated ? " (this code has changed since)" : ""}`,
+      `${e.id} · ${e.severity} · ${e.path}${e.line ? `:${e.line}` : " (whole file)"}${e.outdated ? " (this code has changed since)" : ""}`,
       `Finding: ${e.body}`,
       ...e.replies.map((r) => `Reply from ${r.author}: ${r.body}`),
     ].join("\n")),
@@ -602,8 +623,10 @@ function parseReview(text) {
   if (start < 0 || end < start) throw new Error(`Model gave no JSON:\n${text.slice(0, 2000)}`);
   const parsed = JSON.parse(text.slice(start, end + 1));
   return {
+    approach: String(parsed.approach ?? "").trim(),
     summary: String(parsed.summary ?? "").trim(),
     comments: Array.isArray(parsed.comments) ? parsed.comments : [],
+    sections: Array.isArray(parsed.sections) ? parsed.sections.filter((x) => x && blocks(x.severity)) : [],
     earlier: Array.isArray(parsed.earlier) ? parsed.earlier : [],
   };
 }
@@ -730,41 +753,62 @@ async function main() {
   const stillOpen = earlier.filter((e) => !settled.includes(e));
   for (const e of settled) await settleThread(e, String(decisions.get(e.id).reason ?? "").trim());
 
-  // Inline comments must sit on a line of the PR diff. Other lines in a PR file get a file comment,
-  // so they still form a thread you can reply to. Files outside the PR go in the review body.
+  // A P0 or P1 on a line of the PR diff is an inline comment. Elsewhere in a PR file it is a file
+  // comment, so it still forms a thread you can reply to. P2s never get a thread: they go in the
+  // review body's Non-blocking list, as do notes on files outside the PR.
   const byPath = new Map(prFiles.map((f) => [f.path, f.lines]));
+  const link = (path, line) => `https://github.com/${cfg.repo}/blob/${headSha}/${path}${line ? `#L${line}` : ""}`;
+  const where = (path, line) => (path ? `[\`${path}${line ? `:${line}` : ""}\`](${link(path, line)})` : "");
   const inline = [];
   const fileLevel = [];
-  const loose = [];
+  const sections = [...review.sections];
+  const nonBlocking = [];
   for (const c of review.comments) {
     const line = Number(c.line) || 0;
-    const body = `${c.severity ? `**${c.severity}:** ` : ""}${String(c.body ?? "").trim()}`;
     const lines = byPath.get(c.path);
-    if (lines?.has(line)) inline.push({ path: c.path, line, side: "RIGHT", body: `${body}\n\n${MARKER(cfg.reviewer)}` });
-    else if (lines) fileLevel.push({ path: c.path, body: `${body}${line ? `\n\n(line ${line})` : ""}\n\n${MARKER(cfg.reviewer)}` });
-    else loose.push(`- \`${c.path}${line ? `:${line}` : ""}\` ${body}`);
+    if (!blocks(c.severity)) {
+      const title = String(c.title ?? "").trim() || "Finding";
+      nonBlocking.push(`- **${title}.** ${String(c.body ?? "").trim()} ${where(c.path, line)}`.trim());
+    } else if (lines?.has(line)) {
+      inline.push({ path: c.path, line, side: "RIGHT", body: `${findingText(c)}\n\n${MARKER(cfg.reviewer)}` });
+    } else if (lines) {
+      fileLevel.push({ path: c.path, body: `${findingText(c)}${line ? `\n\n(line ${line})` : ""}\n\n${MARKER(cfg.reviewer)}` });
+    } else {
+      sections.push({ ...c, body: `${String(c.body ?? "").trim()}${c.path ? ` ${where(c.path, line)}` : ""}` });
+    }
   }
 
-  const blockingNew = review.comments.filter((c) => blocks(c.severity));
+  // Threads (inline and file comments) and open earlier threads decide the status. Sections have no
+  // thread to settle on a later pass, so they are shown for a person to decide and do not block.
+  const blockingNew = inline.length + fileLevel.length;
   const blockingOld = stillOpen.filter((e) => blocks(e.severity));
-  const pass = blockingNew.length === 0 && blockingOld.length === 0;
+  const pass = blockingNew === 0 && blockingOld.length === 0;
   const seconds = Math.round((Date.now() - started) / 1000);
   const tally = [
-    blockingNew.length && `${blockingNew.length} new to fix`,
+    blockingNew && `${blockingNew} new to fix`,
     blockingOld.length && `${blockingOld.length} earlier still open`,
     settled.length && `${settled.length} earlier settled`,
-    review.comments.length - blockingNew.length && `${review.comments.length - blockingNew.length} nits`,
+    sections.length && `${sections.length} to decide`,
+    nonBlocking.length && `${nonBlocking.length} non-blocking`,
   ].filter(Boolean).join(", ");
   const cost = formatCost(usage?.cost);
   const description = `${pass ? `Passed${tally ? `: ${tally}` : ""}.` : `Needs changes: ${tally}.`}${cost ? ` ${cost}` : ""}`;
 
   // Post a review only when there is something new to say. Settled threads got their own replies.
-  if (review.comments.length) {
+  if (inline.length || fileLevel.length || sections.length || nonBlocking.length) {
+    const scopeText = scope.kind === "full" ? "whole PR" : `since ${scope.since.slice(0, 7)}`;
+    const reviewed = review.summary.replace(/^\**reviewed changes:?\**:?\s*/i, "");
     const body = [
       MARKER(cfg.reviewer),
-      `**${cfg.reviewer} review** · ${pass ? "passes" : "needs changes"} · ${scope.kind === "full" ? "whole PR" : `since ${scope.since.slice(0, 7)}`} · ${cfg.mode} · ${cfg.model} (${cfg.effort}) · ${seconds}s${usage?.tools ? ` · ${usage.tools} tool calls` : ""}${usage?.tasks ? ` · ${usage.tasks} specialists` : ""}${cost ? ` · ${cost}` : ""}`,
-      review.summary || "No summary.",
-      loose.length ? `Notes on files outside this PR:\n${loose.join("\n")}` : "",
+      `<!-- Written against ${headSha.slice(0, 7)} (${scopeText}). If commits landed since, treat line references as possibly stale. -->`,
+      `**${cfg.reviewer} review** · ${pass ? "passes" : "needs changes"} · ${scopeText} · ${cfg.mode} · ${cfg.model} (${cfg.effort}) · ${seconds}s${usage?.tools ? ` · ${usage.tools} tool calls` : ""}${usage?.tasks ? ` · ${usage.tasks} specialists` : ""}${cost ? ` · ${cost}` : ""}`,
+      review.approach ? `**Approach:** ${review.approach.replace(/^\**approach:?\**:?\s*/i, "")}` : "",
+      reviewed ? `**Reviewed changes:** ${reviewed}` : "",
+      ...sections.map((x) => {
+        const title = String(x.title ?? "").trim() || "Finding";
+        return [`### ${severityOf(x.severity)} ${title}`, String(x.body ?? "").trim(), detailsBlock(title, x.details)].filter(Boolean).join("\n\n");
+      }),
+      nonBlocking.length ? `### Non-blocking\n\n${nonBlocking.join("\n")}` : "",
       cut.length ? `Not reviewed (diff too large): ${cut.map((p) => `\`${p}\``).join(", ")}` : "",
     ].filter(Boolean).join("\n\n");
     const payload = { commit_id: headSha, event: "COMMENT", body, comments: inline };
@@ -783,7 +827,7 @@ async function main() {
   }
 
   await setStatus(headSha, pass ? "success" : "failure", description);
-  console.log(`${cfg.reviewer}: ${description} ${inline.length} inline, ${fileLevel.length} file, ${loose.length} loose, ${seconds}s.${usage?.tools ? ` ${usage.tools} tool calls, ${usage.tasks ?? 0} specialists${usage.nudged ? ", nudged once" : ""}.` : ""}`);
+  console.log(`${cfg.reviewer}: ${description} ${inline.length} inline, ${fileLevel.length} file, ${sections.length} sections, ${nonBlocking.length} non-blocking, ${seconds}s.${usage?.tools ? ` ${usage.tools} tool calls, ${usage.tasks ?? 0} specialists${usage.nudged ? ", nudged once" : ""}.` : ""}`);
 }
 
 // Approves when every reviewer's status passed on the PR head. Otherwise dismisses its own approvals.

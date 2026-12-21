@@ -62,14 +62,26 @@ Rename them with the `skip-label` and `bypass-label` inputs, and change the wait
 
 **Reviewers.** List them in the `reviewers` input. Each one runs as its own job. Use `include` to limit a reviewer to some paths, such as Markdown for `blog`. A reviewer with no matching files skips itself and passes.
 
-**Approval.** Each reviewer sets a commit status, `agent-review/<name>`. It passes when it has no new `bug` or `risk` findings and each of its earlier threads is settled. Nits never block.
+**Approval.** Each reviewer sets a commit status, `agent-review/<name>`. It passes when it has no new `P0` or `P1` threads and each of its earlier threads is settled. `P2` never blocks.
 
 - **Earlier threads.** On a rerun, the reviewer reads its own unresolved threads and any replies. A thread is settled when the code now fixes it or a reply gives a sound reason. The reviewer replies "Settled: …" on a thread it accepts, and that reply closes it for later runs. A newer reply from you opens it again. A thread you resolve yourself also counts as settled. GitHub does not let the Actions token resolve threads, so resolving is left to you.
 - **Verdict job.** After the reviewers finish, one job approves the PR as `github-actions[bot]` if every reviewer passed at the head commit. If one fails later, it dismisses that approval.
 - **Repo setting.** GitHub blocks Actions from approving by default. Turn on "Allow GitHub Actions to create and approve pull requests" in the repo's Actions settings, or the org's for an org repo. Until then the verdict job only logs a warning.
 - **Required reviews.** The bot's approval counts toward branch protection's required reviews. Set `approve: false` to keep the statuses without the approval, and mark the statuses as required checks instead.
 
-A finding on a line the PR changed is an inline comment. A finding elsewhere in a changed file is a file comment, so it's also a thread you can answer. A review is posted only when there are new findings. A clean pass shows as the green status and the approval.
+**Severity.** A finding is rated by how it gets reached, not by how bad it would be.
+
+- **`P0`:** normal use loses data, shows it to the wrong person, moves money wrongly, or breaks the product for everyone.
+- **`P1`:** the change's main path hits it. A security hole anyone can trigger is `P1` at least.
+- **`P2`:** anything that needs a particular trigger, such as an unusual input, a retry or an outage.
+
+**Where findings go.** Placement follows severity, so only what blocks asks for a reply.
+
+- **`P0` and `P1` on a file** become threads. On a changed line it's an inline comment, elsewhere in a changed file a file comment.
+- **`P0` and `P1` with no file**, such as a missing migration or a doubt about the approach, become a section in the review body. They have no thread to settle later, so they're for you to decide and don't block.
+- **`P2`** goes in the body's Non-blocking list, one line each with a link.
+
+Each finding states the problem in two or three sentences. A non-obvious fix adds a collapsed "Technical details" block with the affected sites, the required outcome and any open questions. It's one Markdown block, ready to hand to a coding agent. The review body opens with an "Approach" line on whether the change's approach is sound. A review is posted only when there is something new. A clean pass shows as the green status and the approval.
 
 **Repo rules.** Put `.github/reviewers/<name>.md` in a repo to add rules to a reviewer. A file with a new name makes a new reviewer. The repo's `AGENTS.md` is sent as context too.
 

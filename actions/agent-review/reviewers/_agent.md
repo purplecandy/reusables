@@ -39,4 +39,4 @@ Don't summarise the pull request for it, don't give it a reading list, and don't
 
 ### 5. Answer
 
-Report only findings on lines the pull request changes, with new-file line numbers. Your last message must be the JSON object alone.
+Give findings new-file line numbers, and follow the severity and placement rules above. Your last message must be the JSON object alone.
