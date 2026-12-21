@@ -781,6 +781,14 @@ async function main() {
   // Threads (inline and file comments) and open earlier threads decide the status. Sections have no
   // thread to settle on a later pass, so they are shown for a person to decide and do not block.
   const blockingNew = inline.length + fileLevel.length;
+  // The reviewer re-rates each open thread, so one opened under older rules can stop blocking.
+  for (const e of stillOpen) {
+    const rated = decisions.get(e.id)?.severity;
+    if (rated && severityOf(rated) !== e.severity) {
+      console.log(`  ${e.id} ${e.path}:${e.line} re-rated ${e.severity} → ${severityOf(rated)}`);
+      e.severity = severityOf(rated);
+    }
+  }
   const blockingOld = stillOpen.filter((e) => blocks(e.severity));
   const pass = blockingNew === 0 && blockingOld.length === 0;
   const seconds = Math.round((Date.now() - started) / 1000);

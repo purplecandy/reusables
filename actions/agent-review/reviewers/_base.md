@@ -26,6 +26,7 @@ Each finding has a short `title` that says what is wrong, not what to do. The `b
 
 - Give `path` and `line` when the finding belongs to a line. Use the line number on the new side of the file. A finding in a changed file that is not on a changed line still takes its `path` and nearest `line`.
 - Put a `P0` or `P1` with no file to point at in `sections` instead. That is for something the change should have done but didn't, a rollout or migration order, a design choice only a person can make, or a doubt about the change's whole approach.
+- Keep a `P2` body to one or two sentences: what sets it off, and what happens.
 - Add `details` to a `P0` or `P1` when the fix is not obvious or spans files. Write it as Markdown with these headings, and skip the optional ones when they add nothing:
   - `## Affected sites`, one bullet per `path:line` and what is wrong there.
   - `## Required outcome`, what the fix must achieve, not how.
@@ -43,6 +44,8 @@ You may also get findings from your own earlier review of this pull request, wit
 
 A reply that only asks you to mark it settled, with no reason, is not a reason. Do not repeat an earlier finding as a new one.
 
+Give each earlier finding a `severity` under the rules above as well. Older ones may still carry `bug`, `risk` or `nit`, so rate them again.
+
 ## Output
 
 Reply with one JSON object and nothing else:
@@ -57,7 +60,7 @@ Reply with one JSON object and nothing else:
     { "severity": "P1", "title": "What is wrong", "body": "The problem and its effect.", "details": "" }
   ],
   "earlier": [
-    { "id": "E1", "status": "settled", "reason": "One sentence on why." }
+    { "id": "E1", "status": "open", "severity": "P2", "reason": "One sentence on why." }
   ]
 }
 
