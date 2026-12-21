@@ -286,37 +286,47 @@ async function loadPrompt(headSha) {
 }
 
 async function askModel(system, user, session) {
-  const res = await fetch(GO_URL, {
-    method: "POST",
-    signal: AbortSignal.timeout(8 * 60 * 1000),
-    headers: {
-      Authorization: `Bearer ${cfg.apiKey}`,
-      "Content-Type": "application/json",
-      "User-Agent": USER_AGENT,
-      "x-opencode-session": session,
-    },
-    body: JSON.stringify({
-      model: cfg.model,
-      // Reasoning tokens count against this, so leave room for thinking plus the JSON.
-      max_tokens: 32000,
-      // Without a cap some models think until max_tokens and never answer.
-      reasoning_effort: cfg.effort,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-    }),
-  });
-  if (!res.ok) throw new Error(`OpenCode Go: ${res.status} ${await res.text()}`);
-  const data = await res.json();
-  const choice = data.choices?.[0];
-  const text = choice?.message?.content ?? "";
-  if (!text.trim()) {
-    const tokens = JSON.stringify(data.usage?.opencode?.tokens ?? data.usage ?? {});
-    throw new Error(`OpenCode Go returned no answer (finish: ${choice?.finish_reason}, tokens: ${tokens})`);
+  const call = async (effort) => {
+    const res = await fetch(GO_URL, {
+      method: "POST",
+      signal: AbortSignal.timeout(8 * 60 * 1000),
+      headers: {
+        Authorization: `Bearer ${cfg.apiKey}`,
+        "Content-Type": "application/json",
+        "User-Agent": USER_AGENT,
+        "x-opencode-session": session,
+      },
+      body: JSON.stringify({
+        model: cfg.model,
+        // Reasoning tokens count against this, so leave room for thinking plus the JSON.
+        max_tokens: 32000,
+        // Without a cap some models think until max_tokens and never answer.
+        reasoning_effort: effort,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+      }),
+    });
+    if (!res.ok) throw new Error(`OpenCode Go: ${res.status} ${await res.text()}`);
+    const data = await res.json();
+    const choice = data.choices?.[0];
+    // OpenCode Go reports what the call would cost at list price. It counts against the Go allowance.
+    const cost = Number(data.usage?.opencode?.list_cost ?? data.usage?.cost ?? 0);
+    return { text: choice?.message?.content ?? "", finish: choice?.finish_reason, data, cost };
+  };
+
+  let first = await call(cfg.effort);
+  if (first.text.trim()) return { text: first.text, usage: { ...first.data.usage, cost: first.cost } };
+  // On a big diff a model can spend every token thinking. Ask once more without reasoning.
+  if (first.finish === "length" && cfg.effort !== "none") {
+    console.log(`No answer at ${cfg.effort} effort (out of tokens while thinking). Retrying without reasoning.`);
+    const second = await call("none");
+    if (second.text.trim()) return { text: second.text, usage: { ...second.data.usage, cost: first.cost + second.cost } };
+    first = second;
   }
-  // OpenCode Go reports what the call would cost at list price. It counts against the Go allowance.
-  return { text, usage: { ...data.usage, cost: Number(data.usage?.opencode?.list_cost ?? data.usage?.cost ?? 0) } };
+  const tokens = JSON.stringify(first.data.usage?.opencode?.tokens ?? first.data.usage ?? {});
+  throw new Error(`OpenCode Go returned no answer (finish: ${first.finish}, tokens: ${tokens})`);
 }
 
 // ---- Agent mode ----------------------------------------------------------------------------
@@ -423,10 +433,7 @@ function runOpencode(args, env, track, deadline) {
           }
         }
         if (part.tool === "task") {
-          // Area reviews name their ranges as "pr.diff lines A-B". Count those as covered.
-          for (const m of String(input.prompt ?? "").matchAll(/(pr|new)\.diff lines (\d+)\s*[-–]\s*(\d+)/g)) {
-            track.delegated.push({ file: `${m[1]}.diff`, start: Number(m[2]), end: Number(m[3]) });
-          }
+          if (input.prompt && !track.prompts.includes(input.prompt)) track.prompts.push(String(input.prompt));
           const childId = part.state?.metadata?.sessionId;
           if (typeof childId === "string") track.children.add(childId);
           if (part.state?.status === "completed") track.tasks += 1;
@@ -519,16 +526,24 @@ async function askAgent(system, { message, diffs, target }) {
   if (cfg.effort && cfg.effort !== "none") base.push("--variant", cfg.effort);
   const track = {
     mainSession: "", tools: 0, steps: 0, tasks: 0, cost: 0, input: 0, output: 0, reasoning: 0,
-    reads: [], delegated: [], children: new Set(), costSeen: new Set(),
+    reads: [], prompts: [], children: new Set(), costSeen: new Set(),
   };
   const deadline = Date.now() + cfg.agentTimeout * 1000;
   let text = await runOpencode([...base, message], env, track, deadline);
 
   // Coverage: every range of the target diff should be read by the agent or handed to a specialist.
+  // A specialist's prompt hands off a file when it names its path, or a range as "lines A-B".
+  const delegated = [];
+  for (const prompt of track.prompts) {
+    for (const m of prompt.matchAll(/lines?\s+(\d+)\s*(?:-|–|to)\s*(\d+)/gi)) delegated.push([Number(m[1]), Number(m[2])]);
+    for (const range of target ? diffs[target].ranges : []) {
+      if (prompt.includes(range.path)) delegated.push([range.start, range.end]);
+    }
+  }
   const covered = [
-    ...track.reads.filter((r) => r.file.endsWith(`${DIFF_DIR}/${target}`)),
-    ...track.delegated.filter((r) => r.file === target),
-  ].map((r) => [r.start, r.end]);
+    ...track.reads.filter((r) => r.file.endsWith(`${DIFF_DIR}/${target}`)).map((r) => [r.start, r.end]),
+    ...delegated,
+  ];
   const gaps = (target ? diffs[target].ranges : [])
     .map((range) => ({ path: range.path, parts: uncoveredParts(range, covered) }))
     .filter((g) => g.parts.length);
@@ -541,8 +556,13 @@ async function askAgent(system, { message, diffs, target }) {
     text = await runOpencode([...base, "--session", track.mainSession, nudge], env, track, deadline);
   }
 
+  let specialistCost = 0;
   for (const id of track.children) {
-    if (!track.costSeen.has(id)) track.cost += await childCost(env, id);
+    if (!track.costSeen.has(id)) specialistCost += await childCost(env, id);
+  }
+  track.cost += specialistCost;
+  if (track.children.size) {
+    console.error(`  specialists: ${track.children.size} session(s), $${specialistCost.toFixed(3)} from their exports${specialistCost ? "" : " (none found, so the cost is too low)"}`);
   }
   return { text, usage: { ...track, nudged, children: track.children.size } };
 }
