@@ -29,6 +29,9 @@ inputs:
   pr-number:
     description: Pull request number. Defaults to the PR of the triggering event.
     default: ""
+  full:
+    description: Review the whole PR, not only the commits since the last pass. A "/review full" comment does the same.
+    default: "false"
   max-diff-chars:
     description: Diff budget sent to the model.
     default: "120000"
@@ -95,7 +98,7 @@ runs:
         EFFORT: ${{ inputs.effort }}
         INCLUDE: ${{ inputs.include }}
         # "/review full" reviews the whole PR instead of the commits since the last pass.
-        FULL: ${{ startsWith(github.event.comment.body || '', '/review full') && '1' || '' }}
+        FULL: ${{ (inputs.full == 'true' || startsWith(github.event.comment.body || '', '/review full')) && '1' || '' }}
         MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
         AGENT_TIMEOUT: ${{ inputs.agent-timeout }}
         SPECIALIST_MODEL: ${{ inputs.specialist-model }}

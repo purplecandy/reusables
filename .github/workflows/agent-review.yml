@@ -19,6 +19,10 @@ on:
       pr-number:
         type: string
         default: ""
+      full:
+        description: Review the whole PR, not only the commits since each reviewer's last pass.
+        type: boolean
+        default: false
       large-lines:
         description: Changed lines (lockfiles left out) above which reviewers run on large-runner with longer limits.
         type: number
@@ -165,6 +169,7 @@ jobs:
           specialist-model: ${{ matrix.reviewer.specialist-model || '' }}
           agent-timeout: ${{ needs.size.outputs.agent_timeout }}
           pr-number: ${{ inputs.pr-number }}
+          full: ${{ inputs.full }}
           bypass: ${{ needs.plan.outputs.bypass }}
           opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
 
