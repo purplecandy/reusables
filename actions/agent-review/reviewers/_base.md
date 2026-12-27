@@ -56,14 +56,14 @@ Reply with one JSON object and nothing else:
   "approach": "One sentence on what the change does and whether its approach is right. Empty when the change has no behaviour to judge.",
   "summary": "One sentence on what you reviewed in this pass.",
   "comments": [
-    { "path": "src/file.ts", "line": 42, "severity": "P1", "title": "What is wrong", "body": "The problem and its effect.", "details": "## Affected sites\n- ..." }
+    { "path": "src/file.ts", "line": 42, "severity": "P1", "title": "What is wrong", "body": "The problem and its effect.", "details": "## Affected sites\n- ...", "rule": "" }
   ],
   "sections": [
-    { "severity": "P1", "title": "What is wrong", "body": "The problem and its effect.", "details": "" }
+    { "severity": "P1", "title": "What is wrong", "body": "The problem and its effect.", "details": "", "rule": "" }
   ],
   "earlier": [
     { "id": "E1", "status": "open", "severity": "P2", "reason": "One sentence on why." }
   ]
 }
 
-Leave `sections` and `earlier` empty when you have none.
+Leave `sections` and `earlier` empty when you have none. Leave `rule` empty, or out, unless the repo gives you a rules file.

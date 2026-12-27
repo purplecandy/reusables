@@ -8,7 +8,7 @@ Shared workflows, actions, agent prompts and guides for the purplecandy and ampl
 |---|---|
 | `.github/workflows/agent-review.yml` | Reviews a pull request with one or more OpenCode Go reviewers, then approves it when they all pass. |
 | `actions/agent-review/` | The script and reviewer prompts behind that workflow. |
-| `actions/agent-review/reviewers/` | Reviewer prompts: `code`, `blog`, `ux`. The `ux` prompt holds the generic UI and UX rules. |
+| `actions/agent-review/reviewers/` | Reviewer prompts: `code`, `blog`, `ux` and `standards`. The `ux` prompt holds the generic UI and UX rules. `standards` checks a repo's own rules file. |
 | `examples/agent-review.yml` | A caller workflow to copy into a repo. |
 | `.github/workflows/ts-typecheck.yml` | Installs a JavaScript project with pnpm or npm and runs its type check. |
 | `examples/ts-typecheck.yml` | A caller workflow for the type check. |
@@ -99,16 +99,29 @@ Rename them with the `skip-label` and `bypass-label` inputs, and change the wait
 
 Each finding states the problem in two or three sentences. A non-obvious fix adds a collapsed "Technical details" block with the affected sites, the required outcome and any open questions. It's one Markdown block, ready to hand to a coding agent. The review body opens with an "Approach" line on whether the change's approach is sound. A review is posted only when there is something new. A clean pass shows as the green status and the approval.
 
-**Repo rules.** Put `.github/reviewers/<name>.md` in a repo to add rules to a reviewer. A file with a new name makes a new reviewer. The repo's `AGENTS.md` is sent as context too.
+**Repo rules.** Put `.github/reviewers/<name>.md` in a repo to add rules to a reviewer. A file with a new name makes a new reviewer. The repo's `AGENTS.md` is sent as context too. All three are read from the PR's base branch, so a PR can't change the rules it's reviewed against. A file the PR adds is read from the PR itself.
+
+**A rules file.** For contribution standards, give a reviewer `rules`, the path of a Markdown file in the repo. The `standards` reviewer is made for it, in agent mode on `glm-5.3`:
+
+```json
+[{"name": "code"}, {"name": "standards", "rules": "docs/guides/standards.md"}]
+```
+
+- **Segments.** Each `## ` heading is a segment, with a `Paths:` line of globs in backticks. Only segments that match a changed file are sent, so a web-only PR never sees the Qt rules. A segment with no `Paths:` line, or `Paths: any`, always applies. Text before the first segment always applies.
+- **Rules.** Each rule is a heading: `### W4 · Every part can be turned off · must`. `must` makes a finding `P1`, and `should` makes it `P2`.
+- **What a review shows.** It opens with a table of the rules broken, and where. Each finding is titled with its rule, such as `P1 · W4 · Every part can be turned off`, and says how to fix it.
+
+Try a draft before committing it: a dry run with `RULES_LOCAL` reads the rules from a local file.
 
 **Inputs.**
 
 - `reviewers`: JSON list. Default `[{"name":"code"}]`. Each item takes:
   - `name`: prompt name.
-  - `model`: OpenCode Go model id, such as `opencode-go/kimi-k3`. Empty uses the reviewer's default. `code` uses `glm-5.3` and every other reviewer uses `deepseek-v4.1-flash`. Change the defaults in `DEFAULT_MODELS` in `review.mjs`.
+  - `model`: OpenCode Go model id, such as `opencode-go/kimi-k3`. Empty uses the reviewer's default. `code` and `standards` use `glm-5.3`, and every other reviewer uses `deepseek-v4.1-flash`. Change the defaults in `DEFAULT_MODELS` in `review.mjs`.
   - `mode`: `diff` or `agent`. Empty uses the reviewer's default.
-  - `effort`: reasoning effort. Empty uses the reviewer's default: `high` for `code`, `low` for the rest. Change them in `DEFAULT_EFFORT` in `review.mjs`. Without a cap some models think until they run out of tokens.
+  - `effort`: reasoning effort. Empty uses the reviewer's default: `high` for `code` and `standards`, `low` for the rest. Change them in `DEFAULT_EFFORT` in `review.mjs`. Without a cap some models think until they run out of tokens.
   - `include`: regex of paths to review. In JSON, write a backslash as `\\`.
+  - `rules`: path of a rules file in the repo. See "A rules file" above.
 - `approve`: default `true`.
 - `pr-number`: defaults to the PR of the event.
 

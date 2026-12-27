@@ -8,7 +8,7 @@ on:
     inputs:
       reviewers:
         description: >-
-          JSON list of reviewers. Each item has a name, and optionally model, mode, effort and include.
+          JSON list of reviewers. Each item has a name, and optionally model, mode, effort, include and rules.
           Example: [{"name":"code"},{"name":"ux","include":"^src/.*\\.(tsx|css)$"}]
         type: string
         default: '[{"name":"code"}]'
@@ -166,6 +166,7 @@ jobs:
           mode: ${{ matrix.reviewer.mode || '' }}
           effort: ${{ matrix.reviewer.effort || '' }}
           include: ${{ matrix.reviewer.include || '' }}
+          rules: ${{ matrix.reviewer.rules || '' }}
           specialist-model: ${{ matrix.reviewer.specialist-model || '' }}
           agent-timeout: ${{ needs.size.outputs.agent_timeout }}
           pr-number: ${{ inputs.pr-number }}

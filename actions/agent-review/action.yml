@@ -3,7 +3,7 @@ description: Review a pull request with an OpenCode Go model and post one GitHub
 
 inputs:
   reviewer:
-    description: Prompt name in reviewers/ (code, blog, ux), or .github/reviewers/<name>.md in the calling repo.
+    description: Prompt name in reviewers/ (code, blog, ux, standards), or .github/reviewers/<name>.md in the calling repo.
     default: code
   model:
     description: OpenCode Go model id. Empty uses the reviewer's default (code is glm-5.3, others deepseek-v4.1-flash).
@@ -25,6 +25,9 @@ inputs:
     default: ""
   include:
     description: Optional regex. Only files whose path matches are reviewed.
+    default: ""
+  rules:
+    description: Optional path of a rules file in the calling repo, read from the PR's base commit. Findings name the rule they break, and the review opens with a table of them.
     default: ""
   pr-number:
     description: Pull request number. Defaults to the PR of the triggering event.
@@ -97,6 +100,7 @@ runs:
         MODEL: ${{ inputs.model }}
         EFFORT: ${{ inputs.effort }}
         INCLUDE: ${{ inputs.include }}
+        RULES: ${{ inputs.rules }}
         # "/review full" reviews the whole PR instead of the commits since the last pass.
         FULL: ${{ (inputs.full == 'true' || startsWith(github.event.comment.body || '', '/review full')) && '1' || '' }}
         MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
