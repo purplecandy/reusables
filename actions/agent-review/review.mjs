@@ -39,7 +39,7 @@
 
 import { spawn } from "node:child_process";
 import { closeSync, openSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,9 +78,26 @@ const reviewerName = process.env.REVIEWER || "code";
 const mode = process.env.MODE || DEFAULT_MODES[reviewerName] || DEFAULT_MODES["*"];
 if (!["diff", "agent"].includes(mode)) throw new Error(`Unknown MODE "${mode}"`);
 
+// A PR from a fork is someone else's code. Agent mode would run OpenCode on a checkout of it,
+// with the key, so a fork PR is reviewed in diff mode: the diff goes to the model as text.
+const fromFork = (pr) => pr.head.repo?.full_name !== pr.base.repo.full_name;
+
 // The action asks this first, to decide whether to check out and install OpenCode.
 if (process.argv.includes("--print-mode")) {
-  console.log(mode);
+  let printed = mode;
+  if (mode === "agent") {
+    const { GH_TOKEN, REPO, PR_NUMBER } = process.env;
+    if (!GH_TOKEN || !REPO || !PR_NUMBER) throw new Error("--print-mode needs GH_TOKEN, REPO and PR_NUMBER");
+    const res = await fetch(`https://api.github.com/repos/${REPO}/pulls/${PR_NUMBER}`, {
+      headers: { authorization: `Bearer ${GH_TOKEN}`, accept: "application/vnd.github+json" },
+    });
+    if (!res.ok) throw new Error(`Reading PR #${PR_NUMBER} failed: ${res.status}`);
+    if (fromFork(await res.json())) {
+      printed = "diff";
+      console.error(`PR #${PR_NUMBER} comes from a fork, so it is reviewed in diff mode, without a checkout.`);
+    }
+  }
+  console.log(printed);
   process.exit(0);
 }
 
@@ -288,7 +305,7 @@ async function settleThread(thread, reason) {
 
 // Reads a file from the PR head, or null if it is not there.
 async function repoFile(path, ref) {
-  const file = await gh(`/repos/${cfg.repo}/contents/${path}?ref=${ref}`);
+  const file = await gh(`/repos/${cfg.repo}/contents/${path}?ref=${encodeURIComponent(ref)}`);
   if (!file || Array.isArray(file) || !file.content) return null;
   return Buffer.from(file.content, "base64").toString("utf8");
 }
@@ -326,11 +343,12 @@ function pickFiles(files) {
   return { sent, cut };
 }
 
-// Reads a repo file as the base branch has it, so a pull request cannot rewrite the rules it is
-// reviewed against. A file the pull request adds is read from its head, since nothing older exists.
-async function baseFile(path, baseSha, headSha) {
-  const atBase = await repoFile(path, baseSha);
-  if (atBase !== null) return atBase;
+// Reads a repo file as the tip of the base branch has it, so a pull request cannot rewrite the
+// rules it is reviewed against, and an old one still gets today's rules. A file a pull request
+// adds is read from its head, since nothing older exists, but never from a fork's.
+async function baseFile(path, baseRef, headSha) {
+  const atBase = await repoFile(path, baseRef);
+  if (atBase !== null || !headSha) return atBase;
   const atHead = await repoFile(path, headSha);
   if (atHead !== null) console.log(`${path} is new in this pull request, so it is read from the head.`);
   return atHead;
@@ -378,13 +396,13 @@ function loadRules(text, paths) {
   return { intro, kept, skipped, byId };
 }
 
-async function loadPrompt(baseSha, headSha, paths) {
+async function loadPrompt(baseRef, headSha, paths) {
   const base = await readFile(join(HERE, "reviewers", "_base.md"), "utf8");
   const own = await readFile(join(HERE, "reviewers", `${cfg.reviewer}.md`), "utf8").catch(() => null);
-  const local = await baseFile(`.github/reviewers/${cfg.reviewer}.md`, baseSha, headSha);
+  const local = await baseFile(`.github/reviewers/${cfg.reviewer}.md`, baseRef, headSha);
   let rulesText = "";
   if (cfg.rules) {
-    const text = cfg.dryRun && process.env.RULES_LOCAL ? await readFile(process.env.RULES_LOCAL, "utf8") : await baseFile(cfg.rules, baseSha, headSha);
+    const text = cfg.dryRun && process.env.RULES_LOCAL ? await readFile(process.env.RULES_LOCAL, "utf8") : await baseFile(cfg.rules, baseRef, headSha);
     if (text === null) throw new Error(`No rules file at ${cfg.rules}`);
     const r = loadRules(text, paths);
     rules = { byId: r.byId, segments: r.kept.map((x) => x.name), skipped: r.skipped.map((x) => x.name), path: cfg.rules };
@@ -399,7 +417,7 @@ async function loadPrompt(baseSha, headSha, paths) {
     ].filter(Boolean).join("\n\n");
   }
   if (!own && !local && !rulesText) throw new Error(`No reviewer prompt named "${cfg.reviewer}"`);
-  const agents = (await repoFile("AGENTS.md", baseSha))?.slice(0, 12000);
+  const agents = (await repoFile("AGENTS.md", baseRef))?.slice(0, 12000);
   return [
     base,
     own,
@@ -624,8 +642,33 @@ async function childCost(env, id) {
   });
 }
 
+// Files in the checkout that would change what OpenCode does: its project config and plugins,
+// instruction files it loads into the prompt, and links that could point outside the checkout.
+// The checkout is the PR's code, so none of it is trusted. The base branch's AGENTS.md is
+// already in the prompt.
+const AGENT_CONTROL = new Set(["opencode.json", "opencode.jsonc", ".opencode", "AGENTS.md", "CLAUDE.md", ".claude", ".agents"]);
+
+async function cleanCheckout(dir, removed = []) {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.name === ".git" && dir === cfg.workspace) continue;
+    const info = await lstat(path);
+    // A link is unlinked, never followed, whatever it points at.
+    if (info.isSymbolicLink() || AGENT_CONTROL.has(entry.name)) {
+      if (info.isSymbolicLink()) await unlink(path);
+      else await rm(path, { recursive: true, force: true });
+      removed.push(path.slice(cfg.workspace.length + 1));
+    } else if (info.isDirectory()) {
+      await cleanCheckout(path, removed);
+    }
+  }
+  return removed;
+}
+
 // Runs OpenCode headless: a read-only reviewer that can start read-only specialists.
 async function askAgent(system, { message, diffs, target }) {
+  const removed = await cleanCheckout(cfg.workspace);
+  if (removed.length) console.log(`Removed ${removed.length} file(s) that could change the agent: ${removed.slice(0, 10).join(", ")}${removed.length > 10 ? ", …" : ""}`);
   const diffDir = join(cfg.workspace, DIFF_DIR);
   await mkdir(diffDir, { recursive: true });
   for (const [name, diff] of Object.entries(diffs)) await writeFile(join(diffDir, name), diff.text);
@@ -653,12 +696,17 @@ async function askAgent(system, { message, diffs, target }) {
       },
     },
   };
-  const configDir = await mkdtemp(join(process.env.RUNNER_TEMP || tmpdir(), "agent-review-"));
-  const configPath = join(configDir, "opencode.json");
-  await writeFile(configPath, JSON.stringify(config));
-
   // Only what OpenCode needs. The GitHub token stays out of its reach.
-  const env = { OPENCODE_API_KEY: cfg.apiKey, OPENCODE_CONFIG: configPath };
+  // OPENCODE_CONFIG_CONTENT is the last config layer, so nothing else can loosen it.
+  // The switches stop OpenCode loading config, skills or Claude Code files from the checkout.
+  const env = {
+    OPENCODE_API_KEY: cfg.apiKey,
+    OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
+    OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+    OPENCODE_DISABLE_CLAUDE_CODE: "1",
+    OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
+    OPENCODE_DISABLE_AUTOUPDATE: "1",
+  };
   for (const key of ["PATH", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]) {
     if (process.env[key]) env[key] = process.env[key];
   }
@@ -771,6 +819,10 @@ async function reviewScope(fullFiles) {
 async function main() {
   const pr = await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}`);
   headSha = pr.head.sha;
+  if (cfg.mode === "agent" && fromFork(pr)) {
+    console.log("This PR comes from a fork, so it is reviewed in diff mode, without running OpenCode on its code.");
+    cfg.mode = "diff";
+  }
   const diff = await gh(`/repos/${cfg.repo}/pulls/${cfg.pr}`, { accept: "application/vnd.github.diff" });
   const inScope = (path) => !SKIP.some((re) => re.test(path)) && (!cfg.include || cfg.include.test(path));
   const allFiles = parseDiff(diff);
@@ -813,7 +865,7 @@ async function main() {
     same: "Nothing changed since your last pass. Only decide on your earlier findings, using the replies and the code.",
   }[scope.kind];
 
-  const system = await loadPrompt(pr.base.sha, headSha, prFiles.map((f) => f.path));
+  const system = await loadPrompt(pr.base.ref, fromFork(pr) ? "" : headSha, prFiles.map((f) => f.path));
   const intro = [
     pr.body ? `Description:\n${pr.body.slice(0, 4000)}` : "No description.",
     scopeNote,

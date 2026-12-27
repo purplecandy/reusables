@@ -43,7 +43,14 @@ TypeScript 7 doesn't load `@types/*` on its own. If `node` types go missing, add
 - **Coverage.** The script tracks which ranges were read, by the agent or handed to a specialist. If parts were skipped, it resumes the session once and lists them. The agent can read them or explain why not.
 - **Runner.** A first job counts the changed lines. Up to 1,500, reviewers run on `ubuntu-slim` with a 10-minute agent limit. Above that, they run on `ubuntu-latest` with 45 minutes. Change this with `large-lines` and `large-runner`.
 
-`code` and `ux` use agent mode. Every other reviewer uses diff mode. Change the defaults in `DEFAULT_MODES` in `review.mjs`, or set `mode` per call.
+`code`, `ux` and `standards` use agent mode. Every other reviewer uses diff mode. Change the defaults in `DEFAULT_MODES` in `review.mjs`, or set `mode` per call.
+
+**Public repos.** The key never reaches code from outside the repo.
+
+- **Fork PRs get no key from GitHub.** A run on `pull_request` from a fork fails before any model call. Only a `/review` comment from someone with write access runs one with the key.
+- **Fork PRs are reviewed in diff mode.** Agent mode would run OpenCode on the fork's checkout with the key, so a fork PR always gets diff mode. Its diff goes to the model as text. The review can't look past the diff, so it may say less.
+- **The checkout can't change the agent.** Before OpenCode starts, the script deletes links, `opencode.json`, `.opencode/`, `AGENTS.md`, `CLAUDE.md`, `.claude/` and `.agents/` from the checkout. OpenCode gets its settings as `OPENCODE_CONFIG_CONTENT`, the strongest layer, with project config, Claude Code files and external skills turned off.
+- **Rules come from the base branch.** See "Repo rules" below. A fork PR never supplies its own.
 
 **Cost.** Runner time is diff mode under a minute and agent mode about 2 to 5 minutes on a normal PR. The model calls use your OpenCode Go allowance. Each pass shows its cost at list price in its status and review header, such as `$0.016`, specialists included. That's what the call would cost at API rates, counted against the allowance.
 
@@ -99,7 +106,7 @@ Rename them with the `skip-label` and `bypass-label` inputs, and change the wait
 
 Each finding states the problem in two or three sentences. A non-obvious fix adds a collapsed "Technical details" block with the affected sites, the required outcome and any open questions. It's one Markdown block, ready to hand to a coding agent. The review body opens with an "Approach" line on whether the change's approach is sound. A review is posted only when there is something new. A clean pass shows as the green status and the approval.
 
-**Repo rules.** Put `.github/reviewers/<name>.md` in a repo to add rules to a reviewer. A file with a new name makes a new reviewer. The repo's `AGENTS.md` is sent as context too. All three are read from the PR's base branch, so a PR can't change the rules it's reviewed against. A file the PR adds is read from the PR itself.
+**Repo rules.** Put `.github/reviewers/<name>.md` in a repo to add rules to a reviewer. A file with a new name makes a new reviewer. The repo's `AGENTS.md` is sent as context too. All three are read from the tip of the PR's base branch, so a PR can't change the rules it's reviewed against, and an old PR gets today's rules. A file the PR adds is read from the PR itself, except from a fork.
 
 **A rules file.** For contribution standards, give a reviewer `rules`, the path of a Markdown file in the repo. The `standards` reviewer is made for it, in agent mode on `glm-5.3`:
 
