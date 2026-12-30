@@ -13,6 +13,16 @@ Shared workflows, actions, agent prompts and guides for the purplecandy and ampl
 | `.github/workflows/ts-typecheck.yml` | Installs a JavaScript project with pnpm or npm and runs its type check. |
 | `examples/ts-typecheck.yml` | A caller workflow for the type check. |
 | `scripts/set-secret.sh` | Sets one Actions secret, such as `OPENCODE_API_KEY`, in many repos at once. |
+| `skills/windows-store-shots/` | Agent skill for Microsoft Store screenshots made on a Mac. It adds a Windows 11 title bar to window captures. |
+
+## Skills
+
+A skill in `skills/` works in any project once it's linked into your global skills. Run this from the repo root:
+
+```bash
+ln -s "$PWD/skills/windows-store-shots" ~/.agents/skills/windows-store-shots
+ln -s ~/.agents/skills/windows-store-shots ~/.claude/skills/windows-store-shots
+```
 
 ## Type check
 
